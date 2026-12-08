@@ -162,7 +162,7 @@ function loadCatalog(roots) {
   try {
     return catalogItems(parseJsonText(readFileSync(CATALOG_PATH, 'utf8')), roots);
   } catch (error) {
-    console.log(pc.yellow(`Catalogo local ilegible (${error.message}); se ignora.`));
+    console.log(pc.yellow(`Catálogo local ilegible (${error.message}); se ignora.`));
     return { items: [], warnings: [], updatedAt: '' };
   }
 }
@@ -207,7 +207,7 @@ async function createRepoFlow(madres) {
   } else if (madre.kind === 'remote') {
     // Una unica madre remota no se elige sola: crearia una carpeta sin decision expresa.
     const pick = await searchSelect({
-      message: 'La unica carpeta madre es remota. ¿Crear ahí?',
+      message: 'La única carpeta madre es remota. ¿Crear ahí?',
       items: [
         { label: 'Sí, crear en la carpeta de red', value: madre.path, detail: madre.path, kind: 'mother' },
         { label: 'Cancelar', value: cancelSymbol, detail: '', kind: 'mother' },
@@ -618,8 +618,10 @@ function collectProfiles() {
       const path = resolveProfilePath(host);
       if (path) list.push({ host, path });
     } catch (error) {
-      if (error.code === 'ENOENT') console.log(pc.dim(`Host no disponible: ${host} (se omite)`));
-      else console.log(pc.yellow(`No se pudo resolver el perfil de ${host}: ${error.message}`));
+      // Un host que no está instalado es lo normal: no es un fallo, no se avisa.
+      if (error.code !== 'ENOENT') {
+        console.log(pc.yellow(`No se pudo resolver el perfil de ${host}: ${error.message}`));
+      }
     }
   }
   return list;
@@ -648,7 +650,7 @@ function appendSnippet(content) {
 function shellSetup({ install, uninstall, dryRun }) {
   const profiles = collectProfiles();
   if (profiles.length === 0) {
-    console.error('No hay ningun host de PowerShell en el PATH.');
+    console.error('No hay ningún host de PowerShell en el PATH.');
     process.exit(1);
   }
   const mode = uninstall ? 'uninstall' : 'install';
@@ -661,18 +663,18 @@ function shellSetup({ install, uninstall, dryRun }) {
     console.log(`${pc.bold(host)} -> ${path}`);
     if (dryRun) {
       const state = !exists
-        ? 'no existe (se creara)'
+        ? 'no existe (se creará)'
         : present
           ? isUpToDate(content)
-            ? 'ya instalado y al dia'
-            : 'instalado pero desactualizado (se reemplazara)'
-          : 'sin el bloque (se anadira)';
+            ? 'ya instalado y al día'
+            : 'instalado pero desactualizado (se reemplazará)'
+          : 'sin el bloque (se añadirá)';
       console.log(`  ${state}`);
       continue;
     }
     if (mode === 'install') {
       if (present && isUpToDate(content)) {
-        console.log(`  ${pc.dim(`${host}: ya estaba instalado y al dia`)}`);
+        console.log(`  ${pc.dim(`${host}: ya estaba instalado y al día`)}`);
         continue;
       }
       mkdirSync(dirname(path), { recursive: true });
@@ -683,7 +685,7 @@ function shellSetup({ install, uninstall, dryRun }) {
       console.log(`  ${pc.green(`${host}: ${present ? 'actualizado' : exists ? 'instalado' : 'creado e instalado'}`)}`);
     } else {
       if (!present) {
-        console.log(`  ${pc.dim(exists ? 'sin el bloque: nada que retirar' : 'el perfil no existe todavia')}`);
+        console.log(`  ${pc.dim(exists ? 'sin el bloque: nada que retirar' : 'el perfil no existe todavía')}`);
         continue;
       }
       const rest = removeSnippet(content).replace(/[\s\uFEFF]+$/, '');
@@ -692,7 +694,7 @@ function shellSetup({ install, uninstall, dryRun }) {
     }
   }
   if (dryRun) {
-    console.log(`\n${pc.dim('--- bloque que se escribiria ---')}\n${SNIPPET}\n${pc.dim('--- fin (dry-run: no se ha escrito nada) ---')}`);
+    console.log(`\n${pc.dim('--- bloque que se escribiría ---')}\n${SNIPPET}\n${pc.dim('--- fin (dry-run: no se ha escrito nada) ---')}`);
     return;
   }
   if (mode === 'install') console.log('\nAbre una terminal nueva (o ejecuta . $PROFILE) y escribe repo.');
@@ -751,7 +753,7 @@ async function precomputeRoots(roots) {
 async function refreshCatalog(roots) {
   const remote = roots.filter((root) => classifyRoot(root).kind === 'remote');
   if (remote.length === 0) {
-    console.log('No hay raices de red configuradas que actualizar.');
+    console.log('No hay raíces de red configuradas que actualizar.');
     return 0;
   }
   let previous = { version: 1, sources: [] };
@@ -766,7 +768,7 @@ async function refreshCatalog(roots) {
     }
   }
   if (previousBroken) {
-    console.log(pc.yellow(`El catalogo ${CATALOG_PATH} no se pudo leer; no se sobrescribira.`));
+    console.log(pc.yellow(`El catálogo ${CATALOG_PATH} no se pudo leer; no se sobrescribirá.`));
   }
   const byRoot = new Map(previous.sources.map((source) => [pathKey(source.root), source]));
   let ok = 0;
@@ -784,13 +786,12 @@ async function refreshCatalog(roots) {
       console.log(pc.green(`  ${result.entries.length} entradas`));
       ok += 1;
     } else {
-      const kept = byRoot.has(key) ? 'se conserva el catalogo anterior' : 'sin catalogo anterior';
+      const kept = byRoot.has(key) ? 'se conserva el catálogo anterior' : 'sin catálogo anterior';
       console.log(pc.yellow(`  no actualizada (${result.error}): ${kept}`));
       failed += 1;
     }
   }
   if (previousBroken) {
-    console.log(pc.yellow(`El catalogo ${CATALOG_PATH} no se pudo leer; no se sobrescribira.`));
     return 1;
   }
   const sources = [...byRoot.values()];
@@ -798,7 +799,7 @@ async function refreshCatalog(roots) {
   const tmp = `${CATALOG_PATH}.tmp`;
   writeFileSync(tmp, JSON.stringify({ version: 1, sources }, null, 2));
   renameSync(tmp, CATALOG_PATH);
-  console.log(`${ok} actualizada(s), ${failed} sin actualizar. Catalogo: ${CATALOG_PATH}`);
+  console.log(`${ok} actualizada(s), ${failed} sin actualizar. Catálogo: ${CATALOG_PATH}`);
   return failed > 0 ? 1 : 0;
 }
 
@@ -1061,7 +1062,7 @@ for (;;) {
   for (const warning of menu.warnings) console.log(pc.yellow(warning));
   if (catalog.updatedAt) {
     const when = catalog.updatedAt.slice(0, 16).replace('T', ' ');
-    console.log(pc.dim(`Catalogo de red guardado el ${when}; su disponibilidad no se ha comprobado.`));
+    console.log(pc.dim(`Catálogo de red guardado el ${when}; su disponibilidad no se ha comprobado.`));
   }
 
   const chosen = await searchSelect({ message: '¿A qué repo quieres ir?', items: menu.items });
@@ -1085,7 +1086,7 @@ for (;;) {
 function launch(target) {
   const remote = isUncPath(target);
   console.log(`Abriendo opencode en ${target}...`);
-  if (remote) console.log(pc.dim('Ruta de red: se prepara una unidad temporal mientras dure la sesion.'));
+  if (remote) console.log(pc.dim('Ruta de red: se prepara una unidad temporal mientras dure la sesión.'));
   return new Promise((resolve) => {
     let settled = false;
     const finish = (code) => {

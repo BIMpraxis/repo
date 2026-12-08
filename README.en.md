@@ -1,73 +1,95 @@
-**Versión en español: [README.md](README.md)**
+**Spanish version: [README.md](README.md)**
 
 # repo
 
-Type `repo` in PowerShell, pick a repository from a TUI menu, and `opencode --auto` opens in it, in the same terminal. When you quit OpenCode, the terminal stays in that repository's folder.
+Type `repo` in PowerShell, pick a repository from a menu, and `opencode --auto` opens in it, in the same terminal. When you leave OpenCode, the terminal stays in that repository's folder.
 
 https://github.com/user-attachments/assets/6ae0ea35-3f04-4c5f-b0ea-779160a3b612
 
 ## How it works
 
-1. Reads the parent folders from `%USERPROFILE%\.repo\repoconfig.json`.
-2. Lists their subfolders as `parent/repo` in a selector with a 12-row window, `Search:` filter and in-place redraw.
-3. `Enter` launches `opencode --auto` with the chosen repo as working directory. `Esc` cancels.
-4. At the end of the list there is a **«+ Nuevo repo…»** option: pick a parent folder, type a name, and the folder is created; OpenCode then opens in it like in any other repo.
-5. When you quit OpenCode the terminal stays in the chosen repo's folder. The change is made by a `repo` function that the installer writes into your PowerShell profile: a child process cannot change its shell's directory, so the shell itself changes it when it regains control.
+1. It reads `%USERPROFILE%\.repo\repoconfig.json`, which holds parent folders and shortcuts.
+2. For each parent folder it lists its subfolders as `parent/repo`. A shortcut appears under the name you gave it, and its existence is not checked.
+3. It shows a selector with a twelve-row window, a text filter and arrow keys; the highlighted row reveals the real path.
+4. `Enter` launches OpenCode in the chosen repository and `Esc` cancels.
+5. At the end of the list are «+ Nuevo repo…», which creates a folder, and «Rutas…», which manages the configuration.
+6. When OpenCode closes, the `repo` function in your profile leaves the terminal in the chosen folder. The shell changes directory because a child process cannot.
 
-## TUI dependencies
-
-- **picocolors**: colors (`◆ ◇ ■ ❯ │ └`, green/cyan/dim). Single dependency, installed locally.
-- **Node readline**: raw-mode `keypress` for arrows, `Enter`, `Esc` and text filtering.
-- The component is a single-select port of `searchMultiselect` (`src/prompts/search-multiselect.ts`) from [vercel-labs/skills](https://github.com/vercel-labs/skills): fixed window with `↑/↓ N more`, clamped cursor with no wrap, and real visual-row counting to erase each frame.
-- Requires **Node.js ≥ 22** and **PowerShell on Windows**. The `repo.ps1` shim npm generates is removed on install and, besides, the profile function shadows it even if it exists.
+Network paths are handled apart. A `\\server\share` path is never enumerated: it is declared as a shortcut and appears in the menu even when the server is down. `%USERPROFILE%\.repo\network-catalog.json` stores the names of those folders and is only refreshed with `repo --actualizar-catalogo`. When you open a network repository, `repo` maps a temporary drive with `pushd` and releases it with `popd`, because CMD does not accept a UNC path as the current directory.
 
 ## Install
 
-It installs straight from GitHub: no npm account or registry needed. Requires **Node.js ≥ 22**, **Git** and **PowerShell** (Windows). Paste literally this line into PowerShell:
+Requires **Node.js ≥ 22**, **Git** and **PowerShell** on Windows. Paste this line:
 
 ```powershell
-npm install -g github:BIMpraxis/repo; Remove-Item "$env:APPDATA\npm\repo.ps1" -Force -ErrorAction SilentlyContinue; repo --install
+npm install -g github:BIMpraxis/repo; Remove-Item "$env:APPDATA\npm\repo.ps1" -Force -ErrorAction SilentlyContinue; repo --instalar
 ```
 
-`repo --install` writes a block with the `repo` function into your PowerShell profile (`$PROFILE`); that function is what leaves the terminal in the chosen repository when you quit OpenCode. It is idempotent: if the block is already there, it is not duplicated.
+`repo --instalar` writes the `repo` function into the profile of every PowerShell in `PATH`, and it is idempotent. Open a new terminal afterwards.
 
-Then **open a new terminal** (or run `. $PROFILE`): the profile is only loaded when PowerShell starts.
-
-- `repo --install --dry-run` shows the block without writing anything.
-- `repo --uninstall` removes the block and leaves the profile as it was.
-
-From a local copy of the repository (development):
+## Update
 
 ```powershell
-npm install -g .; repo --install
+repo actualizar
 ```
 
-The `repo` command becomes available from any folder. From `cmd.exe` or with `powershell -NoProfile`, `repo` opens OpenCode but the terminal does not change folder.
+It downloads the latest version from GitHub, deletes the `repo.ps1` that npm creates again and refreshes the profile with the new code. Without entering the tool, the same job:
 
-## Configuration
-
-`%USERPROFILE%\.repo\repoconfig.json` (auto-created empty on first run). Fill it in **before the first `repo`**: if it is empty, the program exits with «Sin carpetas madre». Example:
-
-```json
-{ "roots": ["C:\\repos"] }
+```powershell
+npm install -g github:BIMpraxis/repo; Remove-Item "$env:APPDATA\npm\repo.ps1" -Force -ErrorAction SilentlyContinue; repo --instalar
 ```
-
-## Keys
-
-| Key     | Action              |
-|---------|---------------------|
-| `↑ ↓`   | move cursor         |
-| text    | filter the list     |
-| `Enter` | open the repo in OpenCode |
-| `Esc`   | cancel              |
 
 ## Uninstall
 
 ```powershell
-repo --uninstall; npm rm -g repo-oc
+repo --desinstalar; npm rm -g repo-oc
 ```
 
-Order matters: `repo --uninstall` removes the profile block and is implemented by the package itself, so it must run before uninstalling the package. Only your config remains in `%USERPROFILE%\.repo\`; delete it if you want.
+`repo --desinstalar` goes first because it removes the profile block and is implemented by the package itself. Your configuration stays in `%USERPROFILE%\.repo\`.
+
+## Configuration
+
+The file is created on its own and, if it holds no paths, the first run asks you for a parent folder. To manage it afterwards:
+
+- `repo rutas` opens the routes menu.
+- `repo rutas listar` prints them numbered; with `--json`, the file as is.
+- `repo rutas agregar <path>` adds a parent folder.
+- `repo rutas agregar --nombre "<name>" "<path>"` adds a shortcut.
+
+```json
+{
+  "roots": ["C:\\_repos"],
+  "shortcuts": [
+    { "name": "Scripts AutoCAD", "path": "\\\\servidor\\recurso\\Scripts AutoCAD" }
+  ]
+}
+```
+
+- `roots`: parent folders whose subfolders are listed as `parent/repo`. A network path here is not enumerated.
+- `shortcuts`: `name` and `path` pairs. The name is what you see in the menu; the path is the exact address that opens.
+
+On the command line, a path with spaces goes in quotes. Inside the menu you type it as is.
+
+## Help
+
+`repo --ayuda` or `repo --help` shows every command and option, and `repo rutas --ayuda` shows the ones for routes.
+
+## Keys
+
+| Key | Action |
+|-----|--------|
+| `↑ ↓` | move the cursor |
+| text | filter the list |
+| `Enter` | open the repository in OpenCode |
+| `Esc` | cancel |
+
+## Verification
+
+```powershell
+npm run check
+```
+
+It runs the tests, compiles the modules and validates the package contents and the version.
 
 ## License
 

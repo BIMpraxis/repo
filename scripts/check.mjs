@@ -105,6 +105,57 @@ const first = changelog.match(/^##\s+\[?(\d+\.\d+\.\d+)\]?/m);
 if (first && first[1] === pkg.version) ok(`CHANGELOG y package.json coinciden en ${pkg.version}`);
 else fail(`CHANGELOG dice ${first ? first[1] : '(nada)'} y package.json dice ${pkg.version}`);
 
+// La version tiene que crecer con los commits que tocan el codigo. Se deduce de
+// los mensajes desde la ultima etiqueta con las mismas reglas que semantic-release.
+try {
+  const lastTag = execFileSync('git', ['describe', '--tags', '--abbrev=0'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    stdio: 'pipe',
+  }).trim();
+  const raw = execFileSync('git', ['log', `${lastTag}..HEAD`, '--format=%B%x00'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    stdio: 'pipe',
+  });
+  const messages = raw
+    .split('\u0000')
+    .map((text) => text.trim())
+    .filter(Boolean);
+  const subject = (text) => text.split('\n')[0];
+  const breaking = messages.some(
+    (text) => /(^|\n)BREAKING[ -]CHANGE:/.test(text) || /^[a-z]+(\([^)]+\))?!:/.test(subject(text)),
+  );
+  const feature = messages.some((text) => /^feat(\([^)]+\))?:/.test(subject(text)));
+  const patch = messages.some((text) => /^(fix|perf|revert)(\([^)]+\))?:/.test(subject(text)));
+  const [major, minor, patchNumber] = lastTag.replace(/^v/, '').split('.').map(Number);
+  const expected = breaking
+    ? [major + 1, 0, 0]
+    : feature
+      ? [major, minor + 1, 0]
+      : patch
+        ? [major, minor, patchNumber + 1]
+        : [major, minor, patchNumber];
+  const current = pkg.version.split('.').map(Number);
+  const lower = (left, right) =>
+    left[0] < right[0] ||
+    (left[0] === right[0] && left[1] < right[1]) ||
+    (left[0] === right[0] && left[1] === right[1] && left[2] < right[2]);
+  const wanted = expected.join('.');
+  if (lower(current, expected)) {
+    fail(`version ${pkg.version} no cubre los commits desde ${lastTag}: hace falta al menos ${wanted}`);
+  } else {
+    ok(`version ${pkg.version} cubre los commits desde ${lastTag} (exigida ${wanted})`);
+  }
+} catch (error) {
+  const detail = `${error.stderr ?? ''}${error.message}`;
+  if (/not a git repository|no names found|ambiguous argument|ENOENT|not found/i.test(detail)) {
+    console.log('skip guard de version: sin etiquetas accesibles (clon superficial)');
+  } else {
+    fail(`guard de version: ${detail.trim()}`);
+  }
+}
+
 const tests = spawnSync(process.execPath, ['--test', join(ROOT, 'test/lib.test.mjs'), join(ROOT, 'test/e2e.test.mjs')], { stdio: 'pipe', encoding: 'utf8' });
 const summary = `${tests.stdout ?? ''}`.match(/pass (\d+)[\s\S]*?fail (\d+)/);
 if (tests.status === 0) ok(`pruebas locales: ${summary ? summary[1] : '?'} en verde`);

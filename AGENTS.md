@@ -53,8 +53,16 @@ lee:
 
 Reglas del proyecto:
 
-- Los mensajes de commit siguen Conventional Commits: de ellos depende el número
-  de versión y el CHANGELOG. No se edita la versión ni el CHANGELOG a mano.
+- Los mensajes de commit siguen Conventional Commits y de ellos sale la versión.
+  Todo cambio de código que llega a `main` obliga a subirla en el mismo commit,
+  en `package.json`, `package-lock.json` y `CHANGELOG.md`: el parche para `fix:`,
+  el menor para `feat:` y el mayor para `feat!` o `BREAKING CHANGE`. Un cambio
+  solo de documentación no obliga a subirla.
+- `npm run check` comprueba que la versión cubre los commits desde la última
+  etiqueta, y falla si se ha quedado corta.
+- `README.md` y `README.en.md` son espejos: todo cambio de contenido en uno se
+  traduce al otro en el mismo commit. Ningún flag, ruta ni comportamiento puede
+  quedar descrito en un solo idioma.
 - Si cambia el procedimiento de publicación, se actualiza `docs/RELEASE.md` en el
   mismo commit.
 - La interfaz (TUI) se valida a mano: no hay PTY en el CI.

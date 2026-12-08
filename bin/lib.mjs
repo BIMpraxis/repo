@@ -105,7 +105,7 @@ export function validateConfig(raw) {
   const shortcuts = [];
 
   if (raw !== undefined && (raw === null || typeof raw !== 'object' || Array.isArray(raw))) {
-    warnings.push('La configuracion no es un objeto JSON; se ignora.');
+    warnings.push('La configuración no es un objeto JSON; se ignora.');
     return { roots, shortcuts, warnings };
   }
   const source = raw ?? {};
@@ -116,7 +116,7 @@ export function validateConfig(raw) {
     } else {
       source.roots.forEach((root, index) => {
         if (typeof root !== 'string' || root.trim() === '') {
-          warnings.push(`roots[${index}] no es una ruta valida; se ignora.`);
+          warnings.push(`roots[${index}] no es una ruta válida; se ignora.`);
           return;
         }
         if (CONTROL_OR_QUOTE.test(root)) {
@@ -304,7 +304,7 @@ export function catalogItems(catalog, roots) {
   const items = [];
   if (catalog === undefined || catalog === null) return { items, warnings, updatedAt: '' };
   if (!Array.isArray(catalog.sources)) {
-    warnings.push('El catalogo no tiene el formato esperado; se ignora.');
+    warnings.push('El catálogo no tiene el formato esperado; se ignora.');
     return { items, warnings, updatedAt: '' };
   }
   const configured = new Set(roots.map(pathKey));
@@ -314,7 +314,7 @@ export function catalogItems(catalog, roots) {
     if (!root || !configured.has(pathKey(root))) continue;
     if (typeof source.updatedAt === 'string' && source.updatedAt > newest) newest = source.updatedAt;
     if (!Array.isArray(source.entries)) {
-      warnings.push(`El catalogo de ${root} no tiene entradas validas; se omite.`);
+      warnings.push(`El catálogo de ${root} no tiene entradas válidas; se omite.`);
       continue;
     }
     for (const entry of source.entries) {

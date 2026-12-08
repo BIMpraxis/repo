@@ -36,17 +36,25 @@ CLI (`repo`) que presenta un menú TUI con los repositorios registrados bajo car
 ## Distribución (contrato)
 - **Vía vigente — instalación desde Git**: `npm install -g github:BIMpraxis/repo` (o `npm install -g .` desde una copia). No requiere registro, ni cuenta, ni autenticación.
 - **Vía en pausa — registro npm**: paquete `repo-oc` sin scope; responsable `bimpraxis <juliopablo@bimpraxis.com>`. Publica GitHub Actions por OIDC con un «publicador de confianza», sin tokens.
-- **Número de versión y CHANGELOG**: los calcula y escribe `semantic-release` a partir de los mensajes de commit (Conventional Commits). Mientras npm esté bloqueado, `release.yml` se lanza solo a mano.
+- **Número de versión y CHANGELOG**: los deduce `semantic-release` de los mensajes de commit (Conventional Commits). Mientras npm esté bloqueado, `release.yml` se lanza solo a mano y puede no crear la etiqueta, así que la versión se aplica en el mismo cambio según el apartado «Versionado».
 - **Artefacto**: lo determina el campo `files` de `package.json` → `LICENSE`, ambos README y `bin/repo.mjs`. Nada más viaja en el paquete.
 - **Verificación previa**: `npm run check` (script `scripts/check.mjs`) y el workflow `ci.yml`.
 - **Runbook, estado y trampas**: `docs/RELEASE.md`.
+
+## Versionado (2026-12-08)
+
+**Regla.** Todo cambio en el código que llega a `main` sale con un número de versión mayor que el anterior. La cifra no se elige a dedo: se deduce de los mensajes de commit. `fix:` sube el parche, `feat:` el menor y `feat!` o `BREAKING CHANGE` el mayor. Un cambio solo de documentación no obliga a subir.
+
+**Mecanismo.** La versión se actualiza en el mismo cambio, en `package.json`, `package-lock.json` y `CHANGELOG.md`. `npm run check` compara la versión con la última etiqueta y con los commits desde ella, y falla si no ha crecido lo que corresponde; el CI hace la comprobación con `fetch-depth: 0` para ver las etiquetas. Así el número no se queda atrás mientras el release automático está parado.
+
+**Sustituye** la regla anterior de no tocar la versión a mano, que solo era viable con la publicación automática en marcha.
 
 ## Estado actual
 - Funcionalidad completa y **validada por el humano** (2026-09-17): la entrada «+ Nuevo repo…» funciona y la instalación desde Git (`npm install -g github:BIMpraxis/repo`) se verificó en un equipo real.
 - Cambio de directorio al salir de OpenCode y flags `--instalar`, `--desinstalar` y `--simular` **validados por el humano** (2026-09-27), incluidos dos sesiones simultáneas y una ruta con acentos.
 - Instalación desde GitHub **validada por el humano** (2026-09-27): desinstalación y reinstalación siguiendo el `README.md` publicado, en este equipo.
 - Vídeo demo en ambos README **validado por el humano** (2026-09-18): se sirve desde el CDN de GitHub (`user-attachments/assets/...`) como URL desnuda en su propio párrafo, que GitHub convierte en reproductor. *Alternativa descartada*: etiqueta `<video>` con ruta relativa a un `.mp4` commiteado — el sanitizador de GitHub la elimina y deja un párrafo vacío.
-- Última versión publicada en npm: **0.1.1** (2026-09-17), a mano. La próxima publicación por CI será la **1.0.0**, por el cambio incompatible de flags.
+- Versión en `package.json`: **1.0.0** (2026-12-08), aplicada a mano porque el release sigue en manual. En npm sigue publicada la **0.1.1**.
 - **Implementado y pendiente de validación humana (2026-12-08)**: `repo rutas` con su menú, el primer arranque, `repo actualizar`, `--ayuda`/`--help` y la clasificación por UNC con enumeración limitada. Las 62 pruebas pasan en local; la TUI se valida a mano.
 - **npm en pausa (2026-09-17)**: la cuenta está en solo lectura 72 h (lo dispara el uso de un código de recuperación de 2FA) y aún no existe el publicador de confianza. Por eso `release.yml` se lanza solo a mano.
 - **Windows 10 con cuenta local** no ofrece la experiencia de passkeys de Windows 11: el challenge de 2FA con «Windows Hello» en Chrome se queda colgado. Alternativas sin coste, aún **sin probar**: intentarlo en Edge o guardar la passkey en el gestor de Chrome. Detalle en `docs/RELEASE.md`.

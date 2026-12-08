@@ -1,6 +1,6 @@
 {
   "name": "repo-oc",
-  "version": "0.1.1",
+  "version": "1.0.0",
   "description": "TUI menu to jump to a repo and launch opencode --auto",
   "type": "module",
   "license": "MIT",
