@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import * as readline from 'node:readline';
@@ -9,15 +9,25 @@ import { stripVTControlCharacters } from 'node:util';
 import { Writable } from 'node:stream';
 import pc from 'picocolors';
 import {
+  addRoute,
   buildMenu,
   catalogItems,
   classifyRoot,
   cmdInvocation,
+  formatRouteList,
+  isAbsoluteDrivePath,
   isUncPath,
   localDriveLetters,
   NEW_SYMBOL,
+  normalizePathInput,
   parseJsonText,
   pathKey,
+  removeRoute,
+  renameRoute,
+  ROUTES_SYMBOL,
+  routeEntries,
+  routeItems,
+  suggestShortcutName,
   validateConfig,
 } from './lib.mjs';
 
@@ -30,7 +40,6 @@ const S_STEP_SUBMIT = pc.green('◇');
 const S_BAR = pc.dim('│');
 const MAX_VISIBLE = 12;
 const cancelSymbol = Symbol('cancel');
-const newSymbol = NEW_SYMBOL;
 
 const silentOutput = new Writable({
   write(_chunk, _encoding, callback) {
@@ -116,24 +125,35 @@ const HELPER_PATH = join(dirname(fileURLToPath(import.meta.url)), 'launch-unc.cm
 const TARGET_FILE = process.env.REPO_OC_TARGET || join(tmpdir(), 'repo-oc-target.txt');
 const FAILURE_FILE = process.env.REPO_OC_LAUNCH_FAILURE || join(tmpdir(), `repo-oc-launch-${process.pid}.failed`);
 
-function loadConfig() {
-  if (!existsSync(CONFIG_PATH)) {
-    mkdirSync(CONFIG_DIR, { recursive: true });
-    writeFileSync(CONFIG_PATH, JSON.stringify({ roots: [], shortcuts: [] }, null, 2));
-    console.log(`Creada config ${CONFIG_PATH}`);
-    return validateConfig({ roots: [], shortcuts: [] });
-  }
-  let raw;
+// Lee el fichero tal cual para poder reescribirlo conservando lo que no conocemos.
+function readConfigFile() {
+  if (!existsSync(CONFIG_PATH)) return { raw: {}, present: false };
   try {
-    // El Bloc de notas guarda UTF-8 con BOM: hay que retirarlo antes de parsear.
-    raw = parseJsonText(readFileSync(CONFIG_PATH, 'utf8'));
+    return { raw: parseJsonText(readFileSync(CONFIG_PATH, 'utf8')), present: true };
   } catch (error) {
     console.error(`No se pudo leer ${CONFIG_PATH}: ${error.message}`);
     process.exit(1);
   }
+}
+
+// Escritura atomica: nadie ve un fichero a medio escribir.
+function writeConfig(raw) {
+  mkdirSync(CONFIG_DIR, { recursive: true });
+  const tmp = `${CONFIG_PATH}.tmp`;
+  writeFileSync(tmp, JSON.stringify(raw, null, 2));
+  renameSync(tmp, CONFIG_PATH);
+}
+
+function loadConfig({ create = false } = {}) {
+  const { raw, present } = readConfigFile();
+  if (!present && create) {
+    mkdirSync(CONFIG_DIR, { recursive: true });
+    writeFileSync(CONFIG_PATH, JSON.stringify({ roots: [], shortcuts: [] }, null, 2));
+    console.log(`Creada config ${CONFIG_PATH}`);
+  }
   const config = validateConfig(raw);
   for (const warning of config.warnings) console.log(pc.yellow(warning));
-  return config;
+  return { raw, config };
 }
 
 function loadCatalog(roots) {
@@ -146,8 +166,10 @@ function loadCatalog(roots) {
   }
 }
 
-function promptText(message) {
+// Con valor por defecto, Intro sin escribir acepta la propuesta anunciada encima.
+function promptText(message, { defaultValue = '' } = {}) {
   return new Promise((resolve) => {
+    if (defaultValue) console.log(pc.dim(`Pulsa Intro para usar el nombre ${defaultValue}.`));
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
     let settled = false;
     const finish = (value) => {
@@ -158,7 +180,10 @@ function promptText(message) {
     };
     rl.on('close', () => finish(cancelSymbol));
     rl.on('SIGINT', () => finish(cancelSymbol));
-    rl.question(`${pc.bold(message)} `, (answer) => finish(answer));
+    rl.question(`${pc.bold(message)} `, (answer) => {
+      const text = String(answer ?? '').trim();
+      finish(text === '' && defaultValue ? defaultValue : answer);
+    });
   });
 }
 
@@ -220,6 +245,201 @@ async function createRepoFlow(madres) {
   }
 }
 
+// --- Rutas: menú, alta, renombrado y borrado sobre repoconfig.json ---
+
+const ADD_ROOT = Symbol.for('repo-oc.add-root');
+const ADD_SHORTCUT = Symbol.for('repo-oc.add-shortcut');
+const ROUTES_EXIT = Symbol.for('repo-oc.routes-exit');
+const ROUTE_RENAME = Symbol.for('repo-oc.route-rename');
+const ROUTE_DELETE = Symbol.for('repo-oc.route-delete');
+const ROUTE_BACK = Symbol.for('repo-oc.route-back');
+const ABSOLUTE_HINT = 'Debe ser una ruta absoluta, como C:\\_repos o \\\\servidor\\recurso.';
+
+function reloadRoutes(raw) {
+  const config = validateConfig(raw);
+  for (const warning of config.warnings) console.log(pc.yellow(warning));
+  return { raw, config };
+}
+
+// Pregunta una ruta hasta que sirve. Devuelve null si se cancela.
+async function askPath(message) {
+  for (;;) {
+    const answer = await promptText(message);
+    if (answer === cancelSymbol) return null;
+    const path = normalizePathInput(answer);
+    if (!path) {
+      console.log(pc.yellow('Ruta vacía, prueba otra vez.'));
+      continue;
+    }
+    const result = classifyRoot(path, localDriveLetters());
+    if (result.kind === 'invalid') {
+      console.log(pc.yellow(`Ruta no válida (${result.reason}).`));
+      continue;
+    }
+    if (!isUncPath(path) && !isAbsoluteDrivePath(path)) {
+      console.log(pc.yellow(ABSOLUTE_HINT));
+      continue;
+    }
+    return { path, remote: result.kind !== 'local' };
+  }
+}
+
+function describeEntry(entry) {
+  return entry.kind === 'root' ? entry.path : entry.name;
+}
+
+function commitAdd(state, entry) {
+  const result = addRoute(state.raw, state.config, entry);
+  if (result.error === 'duplicada') {
+    console.log(pc.yellow('Ya está configurada.'));
+    return state;
+  }
+  writeConfig(result.raw);
+  console.log(
+    entry.kind === 'root' ? `Agregada ${entry.path}.` : `Agregado ${entry.name} → ${entry.path}.`,
+  );
+  return reloadRoutes(result.raw);
+}
+
+async function addShortcutFromPath(state, path) {
+  const suggested = suggestShortcutName(path);
+  const answer = await promptText('Nombre que verás en el menú:', { defaultValue: suggested });
+  if (answer === cancelSymbol) {
+    console.log(pc.dim('Cancelado.'));
+    return state;
+  }
+  const name = String(answer ?? '').trim();
+  if (!name) {
+    console.log(pc.yellow('El nombre no puede estar vacío.'));
+    return state;
+  }
+  return commitAdd(state, { kind: 'shortcut', path, name });
+}
+
+async function addRootFlow(state) {
+  const asked = await askPath('Ruta de la carpeta madre:');
+  if (!asked) {
+    console.log(pc.dim('Cancelado.'));
+    return state;
+  }
+  if (asked.remote) {
+    const choice = await searchSelect({
+      message: 'Es una ruta de red: como carpeta madre no se enumeraría.',
+      items: [
+        { label: 'Guardarla como acceso directo', value: 'shortcut', detail: '', kind: 'choice' },
+        { label: 'Guardarla como carpeta madre de todos modos', value: 'root', detail: '', kind: 'choice' },
+        { label: 'Cancelar', value: 'cancel', detail: '', kind: 'choice' },
+      ],
+    });
+    if (choice === cancelSymbol || choice === 'cancel' || !choice) {
+      console.log(pc.dim('Cancelado.'));
+      return state;
+    }
+    if (choice === 'shortcut') return addShortcutFromPath(state, asked.path);
+  }
+  return commitAdd(state, { kind: 'root', path: asked.path });
+}
+
+async function addShortcutFlow(state) {
+  const asked = await askPath('Ruta del acceso directo:');
+  if (!asked) {
+    console.log(pc.dim('Cancelado.'));
+    return state;
+  }
+  return addShortcutFromPath(state, asked.path);
+}
+
+async function renameFlow(state, entry) {
+  const asked = await askPath(`Ruta nueva para ${entry.path}:`);
+  if (!asked) {
+    console.log(pc.dim('Cancelado.'));
+    return state;
+  }
+  const result = renameRoute(state.raw, state.config, entry.path, asked.path);
+  if (result.error === 'no-existe') {
+    console.log(pc.yellow(`No hay ninguna entrada con la ruta ${entry.path}.`));
+    return state;
+  }
+  if (result.error === 'ocupada') {
+    console.log(pc.yellow(`${asked.path} ya está en la lista.`));
+    return state;
+  }
+  writeConfig(result.raw);
+  console.log(`Renombrada ${entry.path} → ${asked.path}.`);
+  return reloadRoutes(result.raw);
+}
+
+async function deleteFlow(state, entry) {
+  const who = entry.kind === 'root' ? entry.path : `${entry.name} → ${entry.path}`;
+  console.log(pc.dim('Solo se quita de la configuración; la carpeta no se toca.'));
+  const choice = await searchSelect({
+    message: `¿Eliminar ${who}?`,
+    items: [
+      { label: 'Sí, eliminar', value: 'yes', detail: '', kind: 'choice' },
+      { label: 'Cancelar', value: 'no', detail: '', kind: 'choice' },
+    ],
+  });
+  if (choice !== 'yes') {
+    console.log(pc.dim('Cancelado.'));
+    return state;
+  }
+  const result = removeRoute(state.raw, state.config, entry.path);
+  if (result.error) {
+    console.log(pc.yellow(`No hay ninguna entrada con la ruta ${entry.path}.`));
+    return state;
+  }
+  writeConfig(result.raw);
+  console.log(`Eliminada ${entry.path}.`);
+  return reloadRoutes(result.raw);
+}
+
+// `start` permite saltar directamente al alta desde `repo rutas agregar`.
+async function routesFlow(state, { start = '' } = {}) {
+  let current = state;
+  if (start === 'root') current = await addRootFlow(current);
+  else if (start === 'shortcut') current = await addShortcutFlow(current);
+  for (;;) {
+    const items = [
+      ...routeItems(current.config),
+      { label: '+ Carpeta madre…', value: ADD_ROOT, detail: '', kind: 'action' },
+      { label: '+ Acceso directo…', value: ADD_SHORTCUT, detail: '', kind: 'action' },
+      { label: 'Salir', value: ROUTES_EXIT, detail: '', kind: 'action' },
+    ];
+    const chosen = await searchSelect({ message: '¿Qué ruta quieres gestionar?', items });
+    if (chosen === ROUTES_EXIT) return current;
+    if (chosen === cancelSymbol || !chosen) {
+      console.log(pc.dim('Cancelado.'));
+      return current;
+    }
+    if (chosen === ADD_ROOT) {
+      current = await addRootFlow(current);
+      continue;
+    }
+    if (chosen === ADD_SHORTCUT) {
+      current = await addShortcutFlow(current);
+      continue;
+    }
+    const entry = chosen;
+    const action = await searchSelect({
+      message: `${describeEntry(entry)}  (${entry.kind === 'root' ? 'carpeta madre' : 'acceso directo'})`,
+      items: [
+        { label: 'Renombrar ruta', value: ROUTE_RENAME, detail: '', kind: 'action' },
+        { label: 'Eliminar', value: ROUTE_DELETE, detail: '', kind: 'action' },
+        { label: 'Volver', value: ROUTE_BACK, detail: '', kind: 'action' },
+      ],
+    });
+    if (action === ROUTE_RENAME) current = await renameFlow(current, entry);
+    else if (action === ROUTE_DELETE) current = await deleteFlow(current, entry);
+  }
+}
+
+// Primer arranque sin ninguna ruta: invita a agregar la primera carpeta madre.
+async function firstRunFlow(state) {
+  console.log(`${S_STEP_ACTIVE}  ${pc.bold('Aún no hay rutas configuradas.')}`);
+  console.log(`${S_BAR}  ${pc.dim('Empecemos por una carpeta madre.')}`);
+  return addRootFlow(state);
+}
+
 async function searchSelect({ message, items, maxVisible = MAX_VISIBLE }) {
   return new Promise((resolve) => {
     const rl = readline.createInterface({
@@ -251,16 +471,16 @@ async function searchSelect({ message, items, maxVisible = MAX_VISIBLE }) {
       lines.push(`${icon}  ${pc.bold(message)}`);
 
       if (state === 'active') {
-        lines.push(`${S_BAR}  ${pc.dim('Search:')} ${query}${pc.inverse(' ')}`);
-        lines.push(`${S_BAR}  ${pc.dim('↑↓ move, enter confirm')}`);
+        lines.push(`${S_BAR}  ${pc.dim('Buscar:')} ${query}${pc.inverse(' ')}`);
+        lines.push(`${S_BAR}  ${pc.dim('↑↓ mover, Intro confirmar')}`);
         lines.push(`${S_BAR}`);
         if (filtered.length === 0) {
-          lines.push(`${S_BAR}  ${pc.dim('No matches found')}`);
+          lines.push(`${S_BAR}  ${pc.dim('Sin coincidencias')}`);
         } else {
           const limit = Math.max(1, maxVisible);
           const start = Math.max(0, Math.min(cursor - Math.floor(limit / 2), filtered.length - limit));
           const end = Math.min(filtered.length, start + limit);
-          if (start > 0) lines.push(`${S_BAR}  ${pc.dim(`↑ ${start} more`)}`);
+          if (start > 0) lines.push(`${S_BAR}  ${pc.dim(`↑ ${start} más`)}`);
           for (let i = start; i < end; i++) {
             const item = filtered[i];
             const isCursor = i === cursor;
@@ -272,13 +492,13 @@ async function searchSelect({ message, items, maxVisible = MAX_VISIBLE }) {
             }
           }
           const after = filtered.length - end;
-          if (after > 0) lines.push(`${S_BAR}  ${pc.dim(`↓ ${after} more`)}`);
+          if (after > 0) lines.push(`${S_BAR}  ${pc.dim(`↓ ${after} más`)}`);
         }
         lines.push(`${pc.dim('└')}`);
       } else if (state === 'submit') {
         lines.push(`${S_BAR}  ${pc.dim(doneLabel)}`);
       } else if (state === 'cancel') {
-        lines.push(`${S_BAR}  ${pc.strikethrough(pc.dim('Cancelled'))}`);
+        lines.push(`${S_BAR}  ${pc.strikethrough(pc.dim('Cancelado'))}`);
       }
 
       const clearPreviousFrame = lastRenderHeight > 0 ? `\x1b[${lastRenderHeight}A\x1b[J` : '';
@@ -573,20 +793,231 @@ async function refreshCatalog(roots) {
   return failed > 0 ? 1 : 0;
 }
 
-const argv = process.argv.slice(2);
-if (argv.includes('--refresh-network-catalog')) {
-  const { roots } = loadConfig();
-  process.exit(await refreshCatalog(roots));
+function parseRoutesArgs(args) {
+  const [sub, ...rest] = args;
+  const values = [];
+  let name;
+  let json = false;
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index];
+    if (arg === '--nombre') name = rest[++index] ?? '';
+    else if (arg.startsWith('--nombre=')) name = arg.slice('--nombre='.length);
+    else if (arg === '--json') json = true;
+    else values.push(arg);
+  }
+  return { sub, values, name, json };
 }
-if (argv.includes('--install') || argv.includes('--uninstall') || argv.includes('--dry-run')) {
-  if (argv.includes('--install') && argv.includes('--uninstall')) {
-    console.error('Usa --install o --uninstall, no los dos a la vez.');
+
+const ROUTES_USAGE = 'Uso: repo rutas [agregar <ruta> [--nombre <nombre>] | listar [--json]]';
+
+const ROUTES_HELP = [
+  `Uso: ${ROUTES_USAGE.slice(5)}`,
+  '',
+  '  repo rutas                    Abre el menú de rutas.',
+  '  repo rutas agregar [ruta]     Agrega una carpeta madre; sin ruta, la pregunta.',
+  '  repo rutas agregar --nombre <nombre> <ruta>',
+  '                                Agrega un acceso directo.',
+  '  repo rutas listar [--json]    Muestra las rutas numeradas.',
+  '',
+  'Ejemplos:',
+  '  repo rutas agregar "C:\\Mi carpeta con espacios\\repos"',
+  '  repo rutas agregar --nombre "Scripts AutoCAD" \'\\\\servidor\\recurso\\Scripts AutoCAD\'',
+].join('\n');
+
+const HELP = [
+  'repo — elige un repositorio y abre OpenCode en él.',
+  '',
+  'Uso:',
+  '  repo                          Abre el menú de repositorios.',
+  '  repo rutas                    Abre el menú de rutas.',
+  '  repo rutas agregar [ruta]     Agrega una carpeta madre; sin ruta, la pregunta.',
+  '  repo rutas agregar --nombre <nombre> <ruta>',
+  '                                Agrega un acceso directo.',
+  '  repo rutas listar [--json]    Muestra las rutas numeradas.',
+  '  repo actualizar               Actualiza la instalación global desde GitHub.',
+  '',
+  'Opciones:',
+  '  --instalar                    Escribe la función repo en el perfil de PowerShell.',
+  '  --desinstalar                 Retira esa función del perfil.',
+  '  --simular                     Muestra lo que se escribiría, sin escribir nada.',
+  '  --actualizar-catalogo         Renueva el catálogo local de carpetas de red.',
+  '  --ayuda, --help               Muestra esta ayuda.',
+  '',
+  'Ejemplos:',
+  '  repo rutas agregar "C:\\Mi carpeta con espacios\\repos"',
+  '  repo rutas agregar --nombre "Scripts AutoCAD" \'\\\\servidor\\recurso\\Scripts AutoCAD\'',
+  '  repo --instalar --simular',
+].join('\n');
+
+// --- Actualizar la instalación global desde GitHub ---
+
+const INSTALL_SPEC = 'github:BIMpraxis/repo';
+
+function globalPaths() {
+  const root = join(process.env.APPDATA ?? '', 'npm');
+  return {
+    package: join(root, 'node_modules', 'repo-oc', 'package.json'),
+    entry: join(root, 'node_modules', 'repo-oc', 'bin', 'repo.mjs'),
+    shim: join(root, 'repo.ps1'),
+  };
+}
+
+function installedVersion(path) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8')).version ?? '';
+  } catch {
+    return '';
+  }
+}
+
+// Actualiza solo si ya hay instalación global. Después repone el shim y el perfil.
+function updateRepo() {
+  if (!process.env.APPDATA) {
+    console.error('No se encontró la carpeta de instalación global (APPDATA).');
+    return 1;
+  }
+  const paths = globalPaths();
+  const before = installedVersion(paths.package);
+  if (!before) {
+    console.error('No hay una instalación global de repo en esta máquina.');
+    console.error(`Instálala con: npm install -g ${INSTALL_SPEC}`);
+    return 1;
+  }
+  console.log(`Instalada ${before}. Actualizando desde ${INSTALL_SPEC}...`);
+  const npm = process.env.REPO_OC_NPM || 'npm';
+  const child = spawnSync(npm, ['install', '-g', INSTALL_SPEC], { stdio: 'inherit', shell: true });
+  if (child.status !== 0) {
+    console.error('La actualización no terminó bien. Si el error es EPERM o EBUSY, ejecútala fuera de repo:');
+    console.error(`  npm install -g ${INSTALL_SPEC}`);
+    return child.status || 1;
+  }
+  rmSync(paths.shim, { force: true });
+  const after = installedVersion(paths.package);
+  console.log(
+    after && after !== before ? `Actualizada ${before} → ${after}.` : `Sin cambio de versión: sigue ${before}.`,
+  );
+  // El bloque del perfil lo reescribe el código nuevo, no el que está en memoria.
+  if (existsSync(paths.entry)) {
+    const refresh = spawnSync(process.execPath, [paths.entry, '--instalar'], { stdio: 'inherit' });
+    if (refresh.status !== 0) console.error('No se pudo refrescar el perfil; ejecuta: repo --instalar');
+  }
+  return 0;
+}
+
+// Alta sin TUI: todo llega por argumentos, asi que no hay ninguna pregunta.
+function addFromArguments(state, { kind, path, name }) {
+  const clean = normalizePathInput(path);
+  if (!clean) {
+    console.error('La ruta está vacía.');
+    return 1;
+  }
+  const result = classifyRoot(clean, localDriveLetters());
+  if (result.kind === 'invalid') {
+    console.error(`Ruta no válida (${result.reason}).`);
+    return 1;
+  }
+  if (!isUncPath(clean) && !isAbsoluteDrivePath(clean)) {
+    console.error(ABSOLUTE_HINT);
+    return 1;
+  }
+  if (kind === 'root' && result.kind !== 'local') {
+    console.error('Es una ruta de red: como carpeta madre no se enumeraría.');
+    console.error(`Para guardarla como acceso directo: repo rutas agregar --nombre "<nombre>" "${clean}"`);
+    return 1;
+  }
+  const entry =
+    kind === 'root'
+      ? { kind: 'root', path: clean }
+      : { kind: 'shortcut', path: clean, name: (name || suggestShortcutName(clean)).trim() };
+  const added = addRoute(state.raw, state.config, entry);
+  if (added.error === 'duplicada') {
+    console.log('Ya está configurada.');
+    return 0;
+  }
+  writeConfig(added.raw);
+  console.log(
+    entry.kind === 'root' ? `Agregada ${entry.path}.` : `Agregado ${entry.name} → ${entry.path}.`,
+  );
+  return 0;
+}
+
+async function routesCommand(args) {
+  if (args.includes('--ayuda') || args.includes('--help')) {
+    console.log(ROUTES_HELP);
+    return 0;
+  }
+  const { sub, values, name, json } = parseRoutesArgs(args);
+
+  if (!sub) {
+    if (!process.stdin.isTTY) {
+      console.error('repo necesita una terminal interactiva.');
+      return 1;
+    }
+    await routesFlow(loadConfig({ create: true }));
+    return 0;
+  }
+
+  if (sub === 'listar') {
+    if (values.length > 0) {
+      console.error('Uso: repo rutas listar [--json]');
+      return 1;
+    }
+    const { raw, present } = readConfigFile();
+    if (json) {
+      console.log(JSON.stringify(present ? raw : { roots: [], shortcuts: [] }, null, 2));
+      return 0;
+    }
+    const config = validateConfig(present ? raw : {});
+    for (const warning of config.warnings) console.log(pc.yellow(warning));
+    for (const line of formatRouteList(config, CONFIG_PATH)) console.log(line);
+    return 0;
+  }
+
+  if (sub === 'agregar') {
+    if (values.length > 1) {
+      console.error(ROUTES_USAGE);
+      return 1;
+    }
+    const kind = name === undefined ? 'root' : 'shortcut';
+    const state = loadConfig({ create: true });
+    if (!values[0]) {
+      if (!process.stdin.isTTY) {
+        console.error(ROUTES_USAGE);
+        return 1;
+      }
+      await routesFlow(state, { start: kind });
+      return 0;
+    }
+    return addFromArguments(state, { kind, path: values[0], name });
+  }
+
+  console.error(ROUTES_USAGE);
+  return 1;
+}
+
+const argv = process.argv.slice(2);
+
+if (argv[0] === 'rutas') process.exit(await routesCommand(argv.slice(1)));
+if (argv[0] === 'actualizar') process.exit(updateRepo());
+if (argv.includes('--ayuda') || argv.includes('--help')) {
+  console.log(HELP);
+  process.exit(0);
+}
+
+if (argv.includes('--actualizar-catalogo')) {
+  const { config } = loadConfig();
+  process.exit(await refreshCatalog(config.roots));
+}
+
+if (argv.includes('--instalar') || argv.includes('--desinstalar') || argv.includes('--simular')) {
+  if (argv.includes('--instalar') && argv.includes('--desinstalar')) {
+    console.error('Usa --instalar o --desinstalar, no los dos a la vez.');
     process.exit(1);
   }
   shellSetup({
-    install: argv.includes('--install') || argv.includes('--dry-run'),
-    uninstall: argv.includes('--uninstall'),
-    dryRun: argv.includes('--dry-run'),
+    install: argv.includes('--instalar') || argv.includes('--simular'),
+    uninstall: argv.includes('--desinstalar'),
+    dryRun: argv.includes('--simular'),
   });
   process.exit(0);
 }
@@ -596,32 +1027,46 @@ if (!process.stdin.isTTY) {
   process.exit(1);
 }
 
-const config = loadConfig();
-const roots = config.roots;
-const catalog = loadCatalog(roots);
-const menu = buildMenu({ roots, shortcuts: config.shortcuts, catalog });
+let state = loadConfig({ create: true });
+let target = null;
 
-for (const warning of config.warnings) console.log(pc.yellow(warning));
-for (const warning of catalog.warnings) console.log(pc.yellow(warning));
-for (const warning of menu.warnings) console.log(pc.yellow(warning));
+for (;;) {
+  if (routeEntries(state.config).length === 0) {
+    const next = await firstRunFlow(state);
+    if (routeEntries(next.config).length === 0) {
+      console.log('Sin rutas configuradas. Agrega una con: repo rutas agregar <ruta>');
+      process.exit(1);
+    }
+    state = next;
+    continue;
+  }
 
-const madres = menu.madres;
-const items = menu.items;
-if (items.length === 0) {
-  console.log(`Sin entradas que mostrar. Revisa ${CONFIG_PATH}`);
-  process.exit(1);
-}
-if (catalog.updatedAt) {
-  const when = catalog.updatedAt.slice(0, 16).replace('T', ' ');
-  console.log(pc.dim(`Catalogo de red guardado el ${when}; su disponibilidad no se ha comprobado.`));
-}
+  const catalog = loadCatalog(state.config.roots);
+  const menu = buildMenu({
+    roots: state.config.roots,
+    shortcuts: state.config.shortcuts,
+    catalog,
+  });
+  for (const warning of catalog.warnings) console.log(pc.yellow(warning));
+  for (const warning of menu.warnings) console.log(pc.yellow(warning));
+  if (catalog.updatedAt) {
+    const when = catalog.updatedAt.slice(0, 16).replace('T', ' ');
+    console.log(pc.dim(`Catalogo de red guardado el ${when}; su disponibilidad no se ha comprobado.`));
+  }
 
-const chosen = await searchSelect({ message: '¿A qué repo quieres ir?', items });
-if (chosen === cancelSymbol || !chosen) process.exit(0);
-let target = chosen;
-if (chosen === newSymbol) {
-  target = await createRepoFlow(madres);
-  if (target === cancelSymbol) process.exit(0);
+  const chosen = await searchSelect({ message: '¿A qué repo quieres ir?', items: menu.items });
+  if (chosen === cancelSymbol || !chosen) process.exit(0);
+  if (chosen === ROUTES_SYMBOL) {
+    state = await routesFlow(state);
+    continue;
+  }
+  if (chosen === NEW_SYMBOL) {
+    target = await createRepoFlow(menu.madres);
+    if (target === cancelSymbol) process.exit(0);
+    break;
+  }
+  target = chosen;
+  break;
 }
 
 // La rama local conserva el comportamiento de siempre: shell con el repo como cwd.

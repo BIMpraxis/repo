@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -86,4 +86,172 @@ test('el arranque no consulta raices de red y muestra el acceso directo', async 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// Comandos de `repo rutas` sin TUI: se ejecutan con argumentos y no preguntan.
+function runCli(args, { roots = [], shortcuts = [] } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'repo-oc-cli-'));
+  const home = join(dir, 'home');
+  mkdirSync(join(home, '.repo'), { recursive: true });
+  const configPath = join(home, '.repo', 'repoconfig.json');
+  if (roots.length > 0 || shortcuts.length > 0) {
+    writeFileSync(configPath, JSON.stringify({ roots, shortcuts }));
+  }
+  const result = spawnSync(process.execPath, [join(process.cwd(), 'bin', 'repo.mjs'), ...args], {
+    env: { ...process.env, USERPROFILE: home, HOME: home },
+    encoding: 'utf8',
+  });
+  let saved = null;
+  if (existsSync(configPath)) saved = JSON.parse(readFileSync(configPath, 'utf8'));
+  const out = { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '', saved };
+  rmSync(dir, { recursive: true, force: true });
+  return out;
+}
+
+test('repo rutas listar numera y distingue madres de accesos', () => {
+  const result = runCli(['rutas', 'listar'], {
+    roots: ['C:\\_repos'],
+    shortcuts: [{ name: 'Scripts AutoCAD', path: '\\\\servidor\\recurso\\Scripts AutoCAD' }],
+  });
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /1\. carpeta madre +C:\\_repos/);
+  assert.match(result.stdout, /2\. acceso directo +Scripts AutoCAD → /);
+});
+
+test('repo rutas listar sin configuracion no crea el fichero', () => {
+  const result = runCli(['rutas', 'listar']);
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /No hay rutas guardadas\./);
+  assert.equal(result.saved, null);
+});
+
+test('repo rutas listar --json imprime la configuracion guardada', () => {
+  const result = runCli(['rutas', 'listar', '--json'], { roots: ['C:\\_repos'] });
+  assert.equal(result.status, 0);
+  assert.deepEqual(JSON.parse(result.stdout), { roots: ['C:\\_repos'], shortcuts: [] });
+});
+
+test('repo rutas agregar <ruta> guarda una carpeta madre', () => {
+  const result = runCli(['rutas', 'agregar', 'C:\\_repos']);
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /Agregada C:\\_repos\./);
+  assert.deepEqual(result.saved, { roots: ['C:\\_repos'], shortcuts: [] });
+});
+
+test('repo rutas agregar es idempotente con un duplicado', () => {
+  const result = runCli(['rutas', 'agregar', 'c:/_repos/'], { roots: ['C:\\_repos'] });
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /Ya está configurada\./);
+  assert.deepEqual(result.saved.roots, ['C:\\_repos']);
+});
+
+test('repo rutas agregar --nombre guarda un acceso directo', () => {
+  const path = '\\\\servidor\\recurso\\Scripts AutoCAD';
+  const result = runCli(['rutas', 'agregar', '--nombre', 'Scripts AutoCAD', path]);
+  assert.equal(result.status, 0);
+  assert.deepEqual(result.saved.shortcuts, [{ name: 'Scripts AutoCAD', path }]);
+});
+
+test('una ruta de red sin --nombre se rechaza y sugiere --nombre', () => {
+  const result = runCli(['rutas', 'agregar', '\\\\servidor\\recurso\\Scripts AutoCAD']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /no se enumeraría/);
+  assert.match(result.stderr, /--nombre/);
+  assert.deepEqual(result.saved.roots, []);
+  assert.deepEqual(result.saved.shortcuts, []);
+});
+
+test('una ruta de red como carpeta madre se rechaza y no se guarda', () => {
+  const result = runCli(['rutas', 'agregar', '\\\\servidor\\recurso']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /no se enumeraría/);
+  assert.deepEqual(result.saved.roots, []);
+});
+
+test('repo rutas sin terminal interactiva explica que hace falta', () => {
+  const result = runCli(['rutas']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /terminal interactiva/);
+});
+
+test('un subcomando desconocido muestra el uso', () => {
+  const result = runCli(['rutas', 'ver']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Uso: repo rutas/);
+});
+
+test('repo --ayuda y repo --help muestran todos los comandos y salen con 0', () => {
+  for (const flag of ['--ayuda', '--help']) {
+    const result = runCli([flag]);
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /repo rutas agregar/);
+    assert.match(result.stdout, /repo actualizar/);
+    assert.match(result.stdout, /--actualizar-catalogo/);
+    assert.match(result.stdout, /--instalar/);
+  }
+});
+
+test('repo rutas --ayuda muestra la ayuda de rutas', () => {
+  const result = runCli(['rutas', '--ayuda']);
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /repo rutas listar/);
+});
+
+// Simula la instalacion global con un npm de mentira: no toca la red ni el equipo.
+function runUpdate({ version = '0.0.1' } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'repo-oc-upd-'));
+  const home = join(dir, 'home');
+  const appdata = join(dir, 'appdata');
+  const pkgDir = join(appdata, 'npm', 'node_modules', 'repo-oc');
+  const bin = join(dir, 'bin');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  if (version) {
+    mkdirSync(pkgDir, { recursive: true });
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: 'repo-oc', version }));
+    writeFileSync(join(appdata, 'npm', 'repo.ps1'), 'shim');
+  }
+  const script = join(dir, 'fake-npm.mjs');
+  writeFileSync(
+    script,
+    [
+      "import { readFileSync, writeFileSync } from 'node:fs';",
+      "import { join } from 'node:path';",
+      "const file = join(process.env.APPDATA, 'npm', 'node_modules', 'repo-oc', 'package.json');",
+      "const pkg = JSON.parse(readFileSync(file, 'utf8'));",
+      "pkg.version = process.env.FAKE_VERSION;",
+      'writeFileSync(file, JSON.stringify(pkg, null, 2));',
+    ].join('\n'),
+  );
+  const stub = join(bin, 'npm.cmd');
+  writeFileSync(stub, `@echo off\r\n"${process.execPath}" "${script}"\r\nexit /b 0\r\n`);
+  const result = spawnSync(process.execPath, [join(process.cwd(), 'bin', 'repo.mjs'), 'actualizar'], {
+    env: {
+      ...process.env,
+      USERPROFILE: home,
+      HOME: home,
+      APPDATA: appdata,
+      REPO_OC_NPM: stub,
+      FAKE_VERSION: '9.9.9',
+    },
+    encoding: 'utf8',
+  });
+  const shim = existsSync(join(appdata, 'npm', 'repo.ps1'));
+  const out = { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '', shim };
+  rmSync(dir, { recursive: true, force: true });
+  return out;
+}
+
+test('repo actualizar actualiza la instalacion global y borra el shim', () => {
+  const result = runUpdate();
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /Instalada 0\.0\.1/);
+  assert.match(result.stdout, /Actualizada 0\.0\.1 → 9\.9\.9/);
+  assert.equal(result.shim, false);
+});
+
+test('repo actualizar avisa cuando no hay instalacion global', () => {
+  const result = runUpdate({ version: '' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /No hay una instalación global/);
 });

@@ -162,6 +162,114 @@ export function parseJsonText(text) {
 // Centinela compartido para la entrada «Nuevo repo».
 export const NEW_SYMBOL = Symbol.for('repo-oc.new');
 
+// Centinela de la entrada «Rutas…» del menú principal.
+export const ROUTES_SYMBOL = Symbol.for('repo-oc.routes');
+
+// Quita las comillas con las que se pega una ruta y la barra final sobrante.
+// Una raiz de unidad (C:\) conserva su barra final.
+export function normalizePathInput(value) {
+  let text = String(value ?? '').trim();
+  const quoted =
+    (text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'"));
+  if (quoted && text.length >= 2) text = text.slice(1, -1).trim();
+  text = text.replace(/\//g, '\\');
+  if (/^[A-Za-z]:\\$/.test(text)) return `${text[0]}:\\`;
+  return text.replace(/\\+$/, '');
+}
+
+// Ultimo segmento util de una ruta, para proponer el nombre de un acceso directo.
+export function suggestShortcutName(value) {
+  const parts = String(value ?? '').split(/[\\/]+/).filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1] : '';
+}
+
+// Vista plana y ordenada de las rutas: primero las madres, luego los accesos.
+export function routeEntries(config = {}) {
+  const roots = Array.isArray(config.roots) ? config.roots : [];
+  const shortcuts = Array.isArray(config.shortcuts) ? config.shortcuts : [];
+  return [
+    ...roots.map((path) => ({ kind: 'root', path, name: '' })),
+    ...shortcuts.map(({ name, path }) => ({ kind: 'shortcut', path, name })),
+  ];
+}
+
+export function findRoute(config, path) {
+  const key = pathKey(path);
+  return routeEntries(config).find((entry) => pathKey(entry.path) === key) ?? null;
+}
+
+export function routeItems(config) {
+  return routeEntries(config).map((entry) => ({
+    label: entry.kind === 'root' ? entry.path : entry.name,
+    value: entry,
+    detail: entry.kind === 'root' ? 'carpeta madre' : `acceso directo   ${entry.path}`,
+    kind: entry.kind,
+  }));
+}
+
+// Lista numerada de `repo rutas listar`. Los numeros solo sirven para leer:
+// ningun comando los acepta como argumento.
+export function formatRouteList(config, configPath) {
+  const entries = routeEntries(config);
+  if (entries.length === 0) {
+    return ['No hay rutas guardadas.', '', 'Agrega la primera con: repo rutas agregar <ruta>'];
+  }
+  const kinds = entries.map((entry) => (entry.kind === 'root' ? 'carpeta madre' : 'acceso directo'));
+  const kindWidth = Math.max(...kinds.map((kind) => kind.length));
+  const numberWidth = String(entries.length).length + 2;
+  const lines = [`Rutas guardadas en ${configPath}:`, ''];
+  entries.forEach((entry, index) => {
+    const number = `${index + 1}.`.padEnd(numberWidth);
+    const kind = kinds[index].padEnd(kindWidth);
+    const target = entry.kind === 'root' ? entry.path : `${entry.name} → ${entry.path}`;
+    lines.push(`${number}${kind}  ${target}`);
+  });
+  return lines;
+}
+
+// Toda escritura reescribe roots y shortcuts con lo que valida validateConfig,
+// conserva las claves desconocidas y respeta el orden existente.
+function withNormalizedRoutes(raw, config) {
+  const base = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {};
+  return {
+    ...base,
+    roots: [...config.roots],
+    shortcuts: config.shortcuts.map((entry) => ({ ...entry })),
+  };
+}
+
+export function addRoute(raw, config, { kind, path, name = '' }) {
+  if (findRoute(config, path)) return { error: 'duplicada' };
+  const next = withNormalizedRoutes(raw, config);
+  if (kind === 'root') next.roots.push(path);
+  else next.shortcuts.push({ name, path });
+  return { raw: next };
+}
+
+export function renameRoute(raw, config, oldPath, newPath) {
+  const entry = findRoute(config, oldPath);
+  if (!entry) return { error: 'no-existe' };
+  if (pathKey(oldPath) !== pathKey(newPath) && findRoute(config, newPath)) return { error: 'ocupada' };
+  const next = withNormalizedRoutes(raw, config);
+  if (entry.kind === 'root') {
+    next.roots = next.roots.map((value) => (pathKey(value) === pathKey(oldPath) ? newPath : value));
+  } else {
+    next.shortcuts = next.shortcuts.map((value) =>
+      pathKey(value.path) === pathKey(oldPath) ? { ...value, path: newPath } : value,
+    );
+  }
+  return { raw: next, entry };
+}
+
+export function removeRoute(raw, config, path) {
+  const entry = findRoute(config, path);
+  if (!entry) return { error: 'no-existe' };
+  const next = withNormalizedRoutes(raw, config);
+  if (entry.kind === 'root') next.roots = next.roots.filter((value) => pathKey(value) !== pathKey(path));
+  else next.shortcuts = next.shortcuts.filter((value) => pathKey(value.path) !== pathKey(path));
+  return { raw: next, entry };
+}
+
 export function shortcutItems(shortcuts) {
   return shortcuts.map((entry) => ({
     label: entry.name,
@@ -181,6 +289,12 @@ export function buildMenu({ roots, shortcuts, catalog, io }) {
   if (madres.length > 0) {
     items.push({ label: '+ Nuevo repo…', value: NEW_SYMBOL, detail: '', kind: 'new' });
   }
+  items.push({
+    label: 'Rutas…',
+    value: ROUTES_SYMBOL,
+    detail: 'agregar, renombrar o eliminar rutas',
+    kind: 'routes',
+  });
   return { items, madres, warnings };
 }
 

@@ -20,7 +20,7 @@ El menú **no consulta la red para dibujarse**. Con el servidor apagado, `repo` 
 
 - **Accesos directos**: una entrada de `shortcuts` es una dirección con nombre. Aparece en el menú aunque el servidor esté caído, sin comprobar que exista.
 - **Catálogo local**: `%USERPROFILE%\.repo\network-catalog.json` guarda solo nombres, rutas y fecha de la última actualización correcta. Se lee desde el disco y no se valida contra la red.
-- **Actualizar carpetas de red**: `repo --refresh-network-catalog` es la única acción que enumera las raíces remotas. Si una falla, conserva lo que ya tenía guardado.
+- **Actualizar carpetas de red**: `repo --actualizar-catalogo` es la única acción que enumera las raíces remotas. Si una falla, conserva lo que ya tenía guardado.
 
 Al abrir un repositorio de red, `repo` crea una unidad temporal con `pushd`, lanza OpenCode dentro de ella y la libera con `popd` al terminar. CMD no admite una ruta UNC como directorio actual: sin esto, OpenCode arrancaría en `C:\Windows`. Si la unidad no se puede preparar, no se abre nada y el aviso queda en pantalla.
 
@@ -38,30 +38,45 @@ Esto no acelera OpenCode sobre los archivos remotos: una vez abierto, sigue trab
 Se instala directamente desde GitHub: no hace falta cuenta ni registro de npm. Requiere **Node.js ≥ 22**, **Git** y **PowerShell** (Windows). Pega literalmente esta línea en PowerShell:
 
 ```powershell
-npm install -g github:BIMpraxis/repo; Remove-Item "$env:APPDATA\npm\repo.ps1" -Force -ErrorAction SilentlyContinue; repo --install
+npm install -g github:BIMpraxis/repo; Remove-Item "$env:APPDATA\npm\repo.ps1" -Force -ErrorAction SilentlyContinue; repo --instalar
 ```
 
-`repo --install` escribe en tu perfil de PowerShell (`$PROFILE`) un bloque con la función `repo`, que es la que deja la terminal en el repositorio elegido al salir de OpenCode. Es idempotente: si el bloque ya está, no lo duplica.
+`repo --instalar` escribe en tu perfil de PowerShell (`$PROFILE`) un bloque con la función `repo`, que es la que deja la terminal en el repositorio elegido al salir de OpenCode. Es idempotente: si el bloque ya está, no lo duplica.
 
 Después **abre una terminal nueva** (o ejecuta `. $PROFILE`): el perfil solo se carga al arrancar PowerShell.
 
-- `repo --install --dry-run` muestra el bloque que se escribiría, sin escribir nada.
-- `repo --uninstall` retira el bloque y deja el perfil como estaba.
-- `repo --refresh-network-catalog` actualiza el catálogo local de carpetas de red. Solo se ejecuta cuando lo pides.
+- `repo --instalar --simular` muestra el bloque que se escribiría, sin escribir nada.
+- `repo --desinstalar` retira el bloque y deja el perfil como estaba.
+- `repo --actualizar-catalogo` actualiza el catálogo local de carpetas de red. Solo se ejecuta cuando lo pides.
+- `repo --ayuda` (o `repo --help`) muestra todos los comandos y opciones.
 
-Se instala en el perfil de cada PowerShell que encuentre en el `PATH` (`powershell` y `pwsh`), por eso el mismo estado puede aparecer dos veces, una por host.
+Se instala en el perfil de cada PowerShell del `PATH` (`powershell` y `pwsh`), así que el mismo estado puede aparecer dos veces, una por host.
+
+## Actualizar
+
+`repo actualizar` descarga la última versión desde GitHub, borra el `repo.ps1` que npm vuelve a crear y reescribe el bloque del perfil con el código nuevo. Si prefieres no entrar en la herramienta, esta línea suelta hace lo mismo:
+
+```powershell
+npm install -g github:BIMpraxis/repo; Remove-Item "$env:APPDATA\npm\repo.ps1" -Force -ErrorAction SilentlyContinue; repo --instalar
+```
 
 Desde una copia local del repositorio (desarrollo):
 
 ```powershell
-npm install -g .; repo --install
+npm install -g .; repo --instalar
 ```
 
 El comando `repo` queda disponible desde cualquier carpeta. Desde `cmd.exe` o con `powershell -NoProfile`, `repo` abre OpenCode pero la terminal no cambia de carpeta.
 
 ## Configuración
 
-`%USERPROFILE%\.repo\repoconfig.json` (se autocrea vacía la primera vez). Rellénala **antes del primer `repo`**: si no hay ninguna entrada, el programa sale con «Sin entradas que mostrar».
+`%USERPROFILE%\.repo\repoconfig.json` guarda las rutas. La primera vez que ejecutes `repo` sin ninguna, te pedirá la primera carpeta madre, así que no hace falta editar el fichero a mano. Para gestionarlas después, escribe `repo rutas` o usa los comandos:
+
+- `repo rutas listar` muestra las rutas numeradas con «1. », «2. ».
+- `repo rutas agregar <ruta>` añade una carpeta madre.
+- `repo rutas agregar --nombre "Scripts AutoCAD" '\\servidor\recurso\Scripts AutoCAD'` añade un acceso directo.
+
+El fichero sigue teniendo este formato y puedes editarlo a mano:
 
 ```json
 {
@@ -80,7 +95,7 @@ El comando `repo` queda disponible desde cualquier carpeta. Desde `cmd.exe` o co
 
 Los duplicados se resuelven por ruta: mandan los accesos directos, después los repositorios locales y por último el catálogo. Si dos rutas distintas comparten nombre, se conservan las dos.
 
-Para que los repositorios de una carpeta madre de red aparezcan sin escribir accesos uno a uno, ejecuta `repo --refresh-network-catalog` cuando la red esté disponible.
+Para que los repositorios de una carpeta madre de red aparezcan sin escribir accesos uno a uno, ejecuta `repo --actualizar-catalogo` cuando la red esté disponible.
 
 ## Teclas
 
@@ -94,10 +109,10 @@ Para que los repositorios de una carpeta madre de red aparezcan sin escribir acc
 ## Desinstalación
 
 ```powershell
-repo --uninstall; npm rm -g repo-oc
+repo --desinstalar; npm rm -g repo-oc
 ```
 
-El orden importa: `repo --uninstall` retira el bloque del perfil y lo implementa el propio paquete, así que hay que ejecutarlo antes de desinstalar el paquete. Solo queda tu config en `%USERPROFILE%\.repo\`, bórrala si quieres.
+El orden importa: `repo --desinstalar` retira el bloque del perfil y lo implementa el propio paquete, así que hay que ejecutarlo antes de desinstalar el paquete. Solo queda tu config en `%USERPROFILE%\.repo\`, bórrala si quieres.
 
 ## Verificación
 

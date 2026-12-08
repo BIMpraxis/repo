@@ -62,11 +62,11 @@ if (!depsReady) {
     fail(`guard isTTY inesperado: status=${guard.status} stderr="${`${guard.stderr}`.trim()}"`);
   }
 
-  const exclusive = spawnSync(process.execPath, [join(ROOT, 'bin/repo.mjs'), '--install', '--uninstall'], {
+  const exclusive = spawnSync(process.execPath, [join(ROOT, 'bin/repo.mjs'), '--instalar', '--desinstalar'], {
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   if (exclusive.status === 1 && `${exclusive.stderr}`.includes('no los dos')) {
-    ok('--install y --uninstall juntos se rechazan con codigo 1');
+    ok('--instalar y --desinstalar juntos se rechazan con codigo 1');
   } else {
     fail(`flags exclusivos inesperado: status=${exclusive.status} stderr="${`${exclusive.stderr}`.trim()}"`);
   }

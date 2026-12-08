@@ -5,16 +5,25 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
+  addRoute,
   buildMenu,
   catalogItems,
   classifyRoot,
   cmdInvocation,
+  findRoute,
+  formatRouteList,
   isUncPath,
   listLocalRepos,
   mergeItems,
   NEW_SYMBOL,
+  normalizePathInput,
   parseJsonText,
   pathKey,
+  removeRoute,
+  renameRoute,
+  ROUTES_SYMBOL,
+  routeEntries,
+  suggestShortcutName,
   validateConfig,
 } from '../bin/lib.mjs';
 
@@ -228,9 +237,10 @@ test('el menu combina acceso, local y catalogo sin consultar la red', () => {
     io,
   });
   assert.deepEqual(calls, ['C:\\_repos']);
-  assert.deepEqual(menu.items.map((i) => i.label), ['Scripts AutoCAD', '_repos/uno', '+ Nuevo repo…']);
+  assert.deepEqual(menu.items.map((i) => i.label), ['Scripts AutoCAD', '_repos/uno', '+ Nuevo repo…', 'Rutas…']);
   assert.equal(menu.items[0].value, SCRIPTS);
-  assert.equal(menu.items.at(-1).value, NEW_SYMBOL);
+  assert.equal(menu.items.at(-2).value, NEW_SYMBOL);
+  assert.equal(menu.items.at(-1).value, ROUTES_SYMBOL);
 });
 
 test('el menu funciona sin catalogo y solo con accesos directos', () => {
@@ -241,7 +251,7 @@ test('el menu funciona sin catalogo y solo con accesos directos', () => {
     readdir: () => [],
   };
   const menu = buildMenu({ roots: [], shortcuts: [{ name: 'Scripts AutoCAD', path: SCRIPTS }], catalog: { items: [] }, io });
-  assert.deepEqual(menu.items.map((i) => i.label), ['Scripts AutoCAD']);
+  assert.deepEqual(menu.items.map((i) => i.label), ['Scripts AutoCAD', 'Rutas…']);
   assert.deepEqual(menu.madres, []);
 });
 
@@ -260,7 +270,7 @@ test('dibujar «Nuevo repo» no enumera ninguna madre', () => {
   assert.deepEqual(calls, []);
   assert.equal(menu.madres.length, 1);
   assert.equal(menu.madres[0].kind, 'remote');
-  assert.equal(menu.items.at(-1).value, NEW_SYMBOL);
+  assert.equal(menu.items.at(-2).value, NEW_SYMBOL);
 });
 
 test('un catalogo con BOM de Bloc de notas se lee igual', () => {
@@ -291,7 +301,14 @@ const helper = join(process.cwd(), 'bin', 'launch-unc.cmd');
 
 function runHelper({ target, cwd, stubDir, stubCode = '0' }) {
   const env = { ...process.env, REPO_OC_LAUNCH_TARGET: target, REPO_OC_LAUNCH_FAILURE: join(cwd, 'failed.txt') };
-  env.PATH = `${stubDir};${env.PATH}`;
+  // Windows llama Path a la variable; si coexisten Path y PATH, gana Path y el
+  // stub no se encuentra. Se deja una sola clave, con el nombre que ya exista.
+  const pathKeyName = Object.keys(env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
+  const pathValue = env[pathKeyName] ?? '';
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === 'path') delete env[key];
+  }
+  env[pathKeyName] = `${stubDir};${pathValue}`;
   if (stubCode !== null) {
     writeFileSync(join(stubDir, 'opencode.cmd'), `@echo off\r\necho STUB-CWD="%CD%"\r\nexit /b ${stubCode}\r\n`);
   }
@@ -350,4 +367,82 @@ test('un codigo de opencode distinto de cero no se confunde con fallo de prepara
     assert.equal(result.status, 3);
     assert.equal(result.failed, '');
   });
+});
+
+test('normalizePathInput limpia comillas y barras finales sin romper C:\\', () => {
+  assert.equal(normalizePathInput('  "C:\\_repos\\"  '), 'C:\\_repos');
+  assert.equal(normalizePathInput("'D:/_pros/'"), 'D:\\_pros');
+  assert.equal(normalizePathInput('C:\\'), 'C:\\');
+  assert.equal(normalizePathInput('C:/'), 'C:\\');
+  assert.equal(normalizePathInput('\\\\servidor\\recurso\\'), '\\\\servidor\\recurso');
+});
+
+test('suggestShortcutName toma el ultimo segmento', () => {
+  assert.equal(suggestShortcutName(SCRIPTS), 'Scripts AutoCAD');
+  assert.equal(suggestShortcutName('C:\\_repos\\'), '_repos');
+});
+
+test('routeEntries lista primero las madres y despues los accesos', () => {
+  const entries = routeEntries({ roots: ['C:\\_repos'], shortcuts: [{ name: 'X', path: SCRIPTS }] });
+  assert.deepEqual(entries.map((entry) => entry.kind), ['root', 'shortcut']);
+  assert.equal(entries[1].name, 'X');
+});
+
+test('findRoute compara sin distinguir mayusculas ni barra final', () => {
+  const config = validateConfig({ roots: ['C:\\_repos'] });
+  assert.equal(findRoute(config, 'c:/_repos/').kind, 'root');
+  assert.equal(findRoute(config, 'C:\\otra'), null);
+});
+
+test('formatRouteList numera con 1. y alinea la columna del tipo', () => {
+  const config = validateConfig({ roots: ['C:\\_repos'], shortcuts: [{ name: 'Scripts AutoCAD', path: SCRIPTS }] });
+  const lines = formatRouteList(config, 'X:\\repoconfig.json');
+  assert.equal(lines[0], 'Rutas guardadas en X:\\repoconfig.json:');
+  assert.deepEqual(lines.slice(2), [
+    '1. carpeta madre   C:\\_repos',
+    `2. acceso directo  Scripts AutoCAD → ${SCRIPTS}`,
+  ]);
+});
+
+test('formatRouteList explica el alta cuando no hay rutas', () => {
+  const lines = formatRouteList(validateConfig({}), 'C:\\repoconfig.json');
+  assert.deepEqual(lines, ['No hay rutas guardadas.', '', 'Agrega la primera con: repo rutas agregar <ruta>']);
+});
+
+test('addRoute agrega al final y conserva claves desconocidas', () => {
+  const raw = { roots: ['C:\\_repos'], shortcuts: [], version: 2 };
+  const config = validateConfig(raw);
+  const result = addRoute(raw, config, { kind: 'root', path: 'D:\\_pros' });
+  assert.deepEqual(result.raw.roots, ['C:\\_repos', 'D:\\_pros']);
+  assert.deepEqual(result.raw.shortcuts, []);
+  assert.equal(result.raw.version, 2);
+});
+
+test('addRoute rechaza un duplicado aunque cambie el tipo', () => {
+  const raw = { roots: ['C:\\_repos'], shortcuts: [] };
+  const config = validateConfig(raw);
+  assert.equal(addRoute(raw, config, { kind: 'shortcut', path: 'c:/_repos/', name: 'x' }).error, 'duplicada');
+});
+
+test('renameRoute cambia la ruta y conserva el nombre del acceso', () => {
+  const raw = { roots: ['C:\\_repos'], shortcuts: [{ name: 'Scripts AutoCAD', path: SCRIPTS }] };
+  const config = validateConfig(raw);
+  const result = renameRoute(raw, config, SCRIPTS, '\\\\otro\\recurso\\Scripts');
+  assert.equal(result.raw.shortcuts[0].name, 'Scripts AutoCAD');
+  assert.equal(result.raw.shortcuts[0].path, '\\\\otro\\recurso\\Scripts');
+});
+
+test('renameRoute informa de ruta inexistente y de ruta ocupada', () => {
+  const raw = { roots: ['C:\\_repos', 'D:\\_pros'] };
+  const config = validateConfig(raw);
+  assert.equal(renameRoute(raw, config, 'C:\\nada', 'C:\\otra').error, 'no-existe');
+  assert.equal(renameRoute(raw, config, 'C:\\_repos', 'd:/_pros/').error, 'ocupada');
+});
+
+test('removeRoute quita solo la entrada pedida', () => {
+  const raw = { roots: ['C:\\_repos', 'D:\\_pros'], shortcuts: [{ name: 'X', path: SCRIPTS }] };
+  const config = validateConfig(raw);
+  const result = removeRoute(raw, config, 'd:/_pros/');
+  assert.deepEqual(result.raw.roots, ['C:\\_repos']);
+  assert.equal(result.raw.shortcuts.length, 1);
 });
