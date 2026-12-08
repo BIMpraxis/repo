@@ -55,7 +55,7 @@ CLI (`repo`) que presenta un menú TUI con los repositorios registrados bajo car
 - Instalación desde GitHub **validada por el humano** (2026-09-27): desinstalación y reinstalación siguiendo el `README.md` publicado, en este equipo.
 - Vídeo demo en ambos README **validado por el humano** (2026-09-18): se sirve desde el CDN de GitHub (`user-attachments/assets/...`) como URL desnuda en su propio párrafo, que GitHub convierte en reproductor. *Alternativa descartada*: etiqueta `<video>` con ruta relativa a un `.mp4` commiteado — el sanitizador de GitHub la elimina y deja un párrafo vacío.
 - Versión en `package.json`: **1.0.0** (2026-12-08), aplicada a mano porque el release sigue en manual. En npm sigue publicada la **0.1.1**.
-- **Implementado y pendiente de validación humana (2026-12-08)**: `repo rutas` con su menú, el primer arranque, `repo actualizar`, `--ayuda`/`--help` y la clasificación por UNC con enumeración limitada. Las 62 pruebas pasan en local; la TUI se valida a mano.
+- **Validado por el humano (2026-12-08)**: `repo rutas` con su menú, el primer arranque, `repo actualizar`, `--ayuda`/`--help`, la clasificación por UNC con enumeración limitada, y los comandos de instalación y actualización por terminal.
 - **npm en pausa (2026-09-17)**: la cuenta está en solo lectura 72 h (lo dispara el uso de un código de recuperación de 2FA) y aún no existe el publicador de confianza. Por eso `release.yml` se lanza solo a mano.
 - **Windows 10 con cuenta local** no ofrece la experiencia de passkeys de Windows 11: el challenge de 2FA con «Windows Hello» en Chrome se queda colgado. Alternativas sin coste, aún **sin probar**: intentarlo en Edge o guardar la passkey en el gestor de Chrome. Detalle en `docs/RELEASE.md`.
 - **Validado por el humano (2026-11-19)**: `repo` arranca y funciona; el menú sale «rapidísimo» con la raíz UNC configurada y la red en mantenimiento.
@@ -95,7 +95,7 @@ CLI (`repo`) que presenta un menú TUI con los repositorios registrados bajo car
 
 1. **No existe `CONSTITUTION.md`.** Los AGENTS.md globales la exigen. *Propuesta por defecto*: crearla con la finalidad del proyecto, sus objetivos maestros y los compromisos ya dispersos en este PRD (configuración editable a mano, cero copias de repositorios, secretos fuera del repo, validación humana). No se ha creado sin aprobación expresa.
 2. **Ctrl+C / Ctrl+Break dentro de OpenCode real sobre una ruta UNC**, sin probar. *Propuesta por defecto*: probarlo en la próxima sesión que se abra un repo de red; hasta entonces, la limpieza con `popd` está garantizada en salida normal y en fallo de preparación, no en interrupción forzada.
-3. **`README.en.md` no se ha actualizado.** La orden fue actualizar `README.md`; el inglés queda desincronizado. *Propuesta por defecto*: traducir la misma sección cuando se autorice.
+3. **Resuelto (2026-12-08).** `README.en.md` es espejo de `README.md`, y `AGENTS.md` obliga a actualizar ambos en el mismo commit.
 
 ## Rutas desde la CLI (2026-12-08)
 
@@ -113,7 +113,7 @@ CLI (`repo`) que presenta un menú TUI con los repositorios registrados bajo car
 - Pruebas automáticas de la TUI con una PTY.
 - Equivalente del `cd` para `cmd.exe`, que queda fuera por ahora.
 - Probar la instalación en un equipo con PowerShell 7 (`pwsh`) instalado; aquí solo hay Windows PowerShell 5.1.
-  *Actualización (2026-11-19)*: en este equipo `pwsh` existe y `repo --instalar` escribe en los dos perfiles (`powershell` y `pwsh`). El mismo mensaje aparece dos veces a propósito; ahora cada línea nombra su host.
+  *Actualización (2026-12-08)*: en este equipo `pwsh` no está instalado, así que `repo --instalar` escribe solo el perfil de Windows PowerShell 5.1 y omite el otro host en silencio. Cuando un host sí existe, cada línea nombra el suyo.
 
 ## Regla de guiado de interfaces (informe de negligencia, 2026-09-17)
 
