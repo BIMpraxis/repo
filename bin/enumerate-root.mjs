@@ -1,8 +1,10 @@
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathHasLinkComponent } from './lib.mjs';
 
-// Hijo aislado: enumera una sola carpeta madre remota y devuelve JSON por stdout.
+// Hijo aislado: enumera una sola carpeta madre y devuelve JSON por stdout.
 // Vive aparte para que el proceso principal pueda terminarlo si se bloquea.
+// La comprobacion de vinculos va aqui dentro: tambien puede bloquearse.
 const root = process.argv[2];
 
 function emit(payload) {
@@ -12,6 +14,11 @@ function emit(payload) {
 if (!root) {
   emit({ ok: false, error: 'sin ruta' });
   process.exit(2);
+}
+
+if (pathHasLinkComponent(root)) {
+  emit({ ok: false, root, error: 'vínculo o unión' });
+  process.exit(3);
 }
 
 try {

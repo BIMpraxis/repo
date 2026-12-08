@@ -14,13 +14,14 @@ import {
   catalogItems,
   classifyRoot,
   cmdInvocation,
+  driveLetter,
   formatRouteList,
-  isAbsoluteDrivePath,
   isUncPath,
   localDriveLetters,
   NEW_SYMBOL,
   normalizePathInput,
   parseJsonText,
+  pathHasLinkComponent,
   pathKey,
   removeRoute,
   renameRoute,
@@ -253,7 +254,7 @@ const ROUTES_EXIT = Symbol.for('repo-oc.routes-exit');
 const ROUTE_RENAME = Symbol.for('repo-oc.route-rename');
 const ROUTE_DELETE = Symbol.for('repo-oc.route-delete');
 const ROUTE_BACK = Symbol.for('repo-oc.route-back');
-const ABSOLUTE_HINT = 'Debe ser una ruta absoluta, como C:\\_repos o \\\\servidor\\recurso.';
+const MENU_ENUMERATION_TIMEOUT_MS = 1500;
 
 function reloadRoutes(raw) {
   const config = validateConfig(raw);
@@ -267,20 +268,12 @@ async function askPath(message) {
     const answer = await promptText(message);
     if (answer === cancelSymbol) return null;
     const path = normalizePathInput(answer);
-    if (!path) {
-      console.log(pc.yellow('Ruta vacía, prueba otra vez.'));
-      continue;
-    }
-    const result = classifyRoot(path, localDriveLetters());
+    const result = classifyRoot(path);
     if (result.kind === 'invalid') {
       console.log(pc.yellow(`Ruta no válida (${result.reason}).`));
       continue;
     }
-    if (!isUncPath(path) && !isAbsoluteDrivePath(path)) {
-      console.log(pc.yellow(ABSOLUTE_HINT));
-      continue;
-    }
-    return { path, remote: result.kind !== 'local' };
+    return { path, remote: result.kind === 'remote' };
   }
 }
 
@@ -739,8 +732,24 @@ function enumerateRoot(root, timeoutMs) {
   });
 }
 
+// Las raices cuya letra no es de confianza se enumeran en un hijo con limite de
+// tiempo: si la unidad esta en red y caida, el menu no se queda esperando.
+async function precomputeRoots(roots) {
+  const known = localDriveLetters();
+  const pending = roots.filter((root) => {
+    if (classifyRoot(root).kind !== 'local') return false;
+    const letter = driveLetter(root);
+    return !letter || !known.has(letter);
+  });
+  if (pending.length === 0) return new Map();
+  const results = await Promise.all(
+    pending.map(async (root) => [pathKey(root), await enumerateRoot(root, MENU_ENUMERATION_TIMEOUT_MS)]),
+  );
+  return new Map(results);
+}
+
 async function refreshCatalog(roots) {
-  const remote = roots.filter((root) => classifyRoot(root, localDriveLetters()).kind === 'remote');
+  const remote = roots.filter((root) => classifyRoot(root).kind === 'remote');
   if (remote.length === 0) {
     console.log('No hay raices de red configuradas que actualizar.');
     return 0;
@@ -911,16 +920,12 @@ function addFromArguments(state, { kind, path, name }) {
     console.error('La ruta está vacía.');
     return 1;
   }
-  const result = classifyRoot(clean, localDriveLetters());
+  const result = classifyRoot(clean);
   if (result.kind === 'invalid') {
     console.error(`Ruta no válida (${result.reason}).`);
     return 1;
   }
-  if (!isUncPath(clean) && !isAbsoluteDrivePath(clean)) {
-    console.error(ABSOLUTE_HINT);
-    return 1;
-  }
-  if (kind === 'root' && result.kind !== 'local') {
+  if (isUncPath(clean) && kind === 'root') {
     console.error('Es una ruta de red: como carpeta madre no se enumeraría.');
     console.error(`Para guardarla como acceso directo: repo rutas agregar --nombre "<nombre>" "${clean}"`);
     return 1;
@@ -1041,11 +1046,16 @@ for (;;) {
     continue;
   }
 
+  const precomputed = await precomputeRoots(state.config.roots);
   const catalog = loadCatalog(state.config.roots);
   const menu = buildMenu({
     roots: state.config.roots,
     shortcuts: state.config.shortcuts,
     catalog,
+    io: {
+      hasLink: pathHasLinkComponent,
+      entriesFor: (root) => precomputed.get(pathKey(root)),
+    },
   });
   for (const warning of catalog.warnings) console.log(pc.yellow(warning));
   for (const warning of menu.warnings) console.log(pc.yellow(warning));

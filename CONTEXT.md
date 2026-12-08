@@ -22,9 +22,17 @@
 
 **Acceso directo**: entrada de `shortcuts` en `repoconfig.json` con nombre visible y ruta exacta; es una dirección, no una copia. Aparece en el menú sin comprobar que exista. _Avoid_: favorito, marcador, enlace.
 
-**Catálogo de red**: archivo local `~/.repo/network-catalog.json` con nombres, rutas, raíz de procedencia y fecha de la última actualización correcta de las madres remotas. Se lee sin validarlo contra la red y solo se renueva con `repo --refresh-network-catalog`. _Avoid_: índice, caché de repos, copia.
+**Ruta de red**: ruta que empieza por `\\` (UNC). Es el único indicio que permite afirmarlo; una letra de unidad nunca se presume de red, aunque no se haya visto antes. _Avoid_: unidad remota, ruta montada.
 
-**Actualizar carpetas de red**: acción manual que enumera las raíces remotas y reescribe el catálogo. Nunca ocurre al arrancar, al dibujar el menú ni en segundo plano. _Avoid_: sincronizar, refrescar automáticamente.
+**Enumeración con límite**: lectura de una raíz en un proceso hijo con un máximo de 1500 ms. Se aplica a las letras de unidad no conocidas como locales; si se agota, la raíz se omite con un aviso neutro y el menú se dibuja igual. _Avoid_: escaneo, sondeo.
+
+**Menú de rutas**: pantalla que abre `repo rutas`, con alta de carpetas madre y accesos directos, renombrado de ruta y borrado. Usa el mismo selector que el menú de repositorios. _Avoid_: configuración, ajustes.
+
+**Actualizar repo**: `repo actualizar`, reinstala la versión global desde GitHub, borra el shim `repo.ps1` y refresca el bloque del perfil con el código nuevo. _Avoid_: actualizar el catálogo de red, que es `--actualizar-catalogo`.
+
+**Catálogo de red**: archivo local `~/.repo/network-catalog.json` con nombres, rutas, raíz de procedencia y fecha de la última actualización correcta de las madres remotas. Se lee sin validarlo contra la red y solo se renueva con `repo --actualizar-catalogo`. _Avoid_: índice, caché de repos, copia.
+
+**Actualizar carpetas de red**: acción manual, `repo --actualizar-catalogo`, que enumera las raíces remotas y reescribe el catálogo. Nunca ocurre al arrancar, al dibujar el menú ni en segundo plano. _Avoid_: sincronizar, refrescar automáticamente.
 
 **Ayudante UNC**: `bin/launch-unc.cmd`, lote que hace `pushd` a la ruta de red, lanza OpenCode y libera la asignación con `popd`. Se ejecuta con un cwd local porque CMD no admite una UNC como directorio actual. _Avoid_: wrapper, lanzador genérico.
 
@@ -52,6 +60,9 @@
 - Una **publicación** sube solo los archivos declarados en `files`; el resto del repositorio no viaja.
 - Un **shim** es el punto de entrada del comando instalado; su variante `.ps1` rompe la TUI y la **función `repo`** lo eclipsa.
 - Un **acceso directo** es una dirección del menú: no se enumera, no se valida contra la red y compite con las raíces locales por la misma clave de ruta.
+- Una **ruta de red** es una dirección UNC y nunca se enumera. Cualquier otra raíz absoluta se considera local.
+- Una raíz cuya letra no es conocida se enumera con **límite de tiempo** en un proceso hijo; si no responde, se omite.
+- El **menú de rutas** escribe `repoconfig.json` de forma atómica y conserva las claves que no conoce.
 - El **catálogo de red** solo alimenta el menú desde disco; **actualizar carpetas de red** es la única acción que consulta las raíces remotas.
 - El **ayudante UNC** recibe el destino por variable de entorno y devuelve el código de salida de OpenCode, nunca una letra de unidad temporal.
 
@@ -59,6 +70,9 @@
 
 > **Dev:** ¿`repo` guarda la lista en algún sitio o se relee cada vez?  
 > **Experto:** Se relee; `repoconfig.json` contiene solo las madres y los **accesos directos**, y los repos locales se escanean en cada arranque. Las entradas de red salen del **catálogo de red**, que no se consulta contra la red.
+
+> **Dev:** ¿Quién escribe `repoconfig.json`, yo o el programa?  
+> **Experto:** Los dos. El **menú de rutas** lo reescribe cuando agregas, renombras o eliminas algo, y también el primer arranque. También puedes editarlo a mano: el programa respeta las claves que no conoce.
 
 > **Dev:** Entonces, ¿si el servidor está apagado el menú tarda?  
 > **Experto:** No. Dibujar el menú no toca la red: ni las raíces remotas ni los accesos directos se comprueban. El acceso ocurre solo al abrir un destino o al ejecutar **actualizar carpetas de red**.

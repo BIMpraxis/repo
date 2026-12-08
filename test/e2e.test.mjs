@@ -168,6 +168,19 @@ test('una ruta de red como carpeta madre se rechaza y no se guarda', () => {
   assert.deepEqual(result.saved.roots, []);
 });
 
+test('una letra de unidad local se acepta como carpeta madre sin avisos', () => {
+  const result = runCli(['rutas', 'agregar', 'R:\\repos-bimpraxis']);
+  assert.equal(result.status, 0);
+  assert.doesNotMatch(`${result.stdout}${result.stderr}`, /red/i);
+  assert.deepEqual(result.saved.roots, ['R:\\repos-bimpraxis']);
+});
+
+test('una letra de unidad que no existe se acepta igual', () => {
+  const result = runCli(['rutas', 'agregar', 'Q:\\repos']);
+  assert.equal(result.status, 0);
+  assert.deepEqual(result.saved.roots, ['Q:\\repos']);
+});
+
 test('repo rutas sin terminal interactiva explica que hace falta', () => {
   const result = runCli(['rutas']);
   assert.equal(result.status, 1);

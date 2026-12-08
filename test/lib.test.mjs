@@ -50,21 +50,24 @@ test('una UNC se reconoce sin tocar el sistema de archivos', () => {
   assert.equal(classifyRoot(SCRIPTS, LOCAL).reason, 'UNC');
 });
 
-test('las rutas de dispositivo no se confunden con UNC legitimas', () => {
+test('solo la forma UNC prueba que una ruta es de red', () => {
   assert.equal(isUncPath('\\\\?\\C:\\_repos'), false);
-  assert.equal(classifyRoot('\\\\?\\C:\\_repos', LOCAL).kind, 'remote');
+  assert.equal(classifyRoot('\\\\?\\C:\\_repos').kind, 'local');
   assert.equal(isUncPath('\\\\.\\pipe\\x'), false);
+  assert.equal(classifyRoot(UNC).kind, 'remote');
+  assert.equal(classifyRoot(UNC).reason, 'UNC');
 });
 
-test('una unidad no confirmada como local no se enumera', () => {
-  assert.equal(classifyRoot('Z:\\_repos', LOCAL).kind, 'remote');
-  assert.equal(classifyRoot('C:\\_repos', LOCAL).kind, 'local');
+test('toda letra de unidad es local, exista o no en este momento', () => {
+  assert.equal(classifyRoot('Z:\\_repos').kind, 'local');
+  assert.equal(classifyRoot('R:\\repos-bimpraxis').kind, 'local');
+  assert.equal(classifyRoot('C:\\_repos').kind, 'local');
 });
 
-test('rutas relativas y vacias se rechazan como remotas o invalidas', () => {
-  assert.equal(classifyRoot('_repos\\x', LOCAL).kind, 'remote');
-  assert.equal(classifyRoot('   ', LOCAL).kind, 'invalid');
-  assert.equal(classifyRoot(null, LOCAL).kind, 'invalid');
+test('las rutas relativas y vacias se rechazan como invalidas', () => {
+  assert.equal(classifyRoot('_repos\\x').kind, 'invalid');
+  assert.equal(classifyRoot('   ').kind, 'invalid');
+  assert.equal(classifyRoot(null).kind, 'invalid');
 });
 
 test('se conserva roots y se anaden accesos directos', () => {
@@ -216,7 +219,7 @@ test('una raiz que es vinculo no se enumera', () => {
   };
   listLocalRepos(['C:\\enlace', 'C:\\_repos'], warnings, io);
   assert.equal(read, 1);
-  assert.ok(warnings.some((w) => w.includes('vinculo')));
+  assert.ok(warnings.some((w) => w.includes('vínculo')));
 });
 
 test('el menu combina acceso, local y catalogo sin consultar la red', () => {
@@ -445,4 +448,43 @@ test('removeRoute quita solo la entrada pedida', () => {
   const result = removeRoute(raw, config, 'd:/_pros/');
   assert.deepEqual(result.raw.roots, ['C:\\_repos']);
   assert.equal(result.raw.shortcuts.length, 1);
+});
+
+test('una raiz preenumerada no toca el sistema de archivos del proceso principal', () => {
+  const warnings = [];
+  let calls = 0;
+  const io = {
+    hasLink: () => {
+      calls += 1;
+      return false;
+    },
+    readdir: () => {
+      calls += 1;
+      return [];
+    },
+    entriesFor: () => ({
+      ok: true,
+      root: 'R:\\repos',
+      entries: [{ name: 'uno', path: 'R:\\repos\\uno' }],
+    }),
+  };
+  const result = listLocalRepos(['R:\\repos'], warnings, io);
+  assert.deepEqual(result.items.map((item) => item.label), ['repos/uno']);
+  assert.equal(result.items[0].value, 'R:\\repos\\uno');
+  assert.equal(calls, 0);
+  assert.deepEqual(warnings, []);
+});
+
+test('una raiz preenumerada que falla se omite con aviso, sin abortar', () => {
+  const warnings = [];
+  const io = {
+    hasLink: () => false,
+    readdir: () => {
+      throw new Error('no debe usarse');
+    },
+    entriesFor: () => ({ ok: false, root: 'R:\\repos', error: 'tiempo agotado' }),
+  };
+  const result = listLocalRepos(['R:\\repos', 'C:\\_repos'], warnings, io);
+  assert.equal(result.items.length, 0);
+  assert.match(warnings[0], /a tiempo/);
 });

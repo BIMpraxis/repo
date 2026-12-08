@@ -43,21 +43,22 @@ export function localDriveLetters(env = process.env) {
   return letters;
 }
 
-export function classifyRoot(root, localDrives = localDriveLetters()) {
+// Clasificacion lexica. Solo la forma UNC prueba que una ruta es de red:
+// las rutas de dispositivo (\\?\ y \\.\) y las letras de unidad son locales,
+// existan o no en este momento.
+export function classifyRoot(root) {
   if (typeof root !== 'string' || root.trim() === '') {
-    return { path: null, kind: 'invalid', reason: 'ruta vacia' };
+    return { path: null, kind: 'invalid', reason: 'ruta vacía' };
   }
   const value = root.trim();
   if (CONTROL_OR_QUOTE.test(value)) {
     return { path: value, kind: 'invalid', reason: 'caracteres no admitidos' };
   }
-  if (isDevicePath(value)) return { path: value, kind: 'remote', reason: 'ruta de dispositivo' };
   if (isUncPath(value)) return { path: value, kind: 'remote', reason: 'UNC' };
-  if (!isAbsoluteDrivePath(value)) return { path: value, kind: 'remote', reason: 'ruta no absoluta' };
-  if (!localDrives.has(driveLetter(value))) {
-    return { path: value, kind: 'remote', reason: 'unidad no confirmada como local' };
+  if (isDevicePath(value) || isAbsoluteDrivePath(value)) {
+    return { path: value, kind: 'local', reason: '' };
   }
-  return { path: value, kind: 'local', reason: '' };
+  return { path: value, kind: 'invalid', reason: 'ruta no absoluta' };
 }
 
 // Recorre solo los componentes de la propia raiz, sin descender por el arbol.
@@ -285,7 +286,7 @@ export function buildMenu({ roots, shortcuts, catalog, io }) {
   const warnings = [];
   const local = listLocalRepos(roots, warnings, io);
   const items = mergeItems([shortcutItems(shortcuts), local.items, catalog.items]);
-  const madres = roots.map((path) => ({ path, kind: classifyRoot(path, io ? io.localDrives : localDriveLetters()).kind }));
+  const madres = roots.map((path) => ({ path, kind: classifyRoot(path).kind }));
   if (madres.length > 0) {
     items.push({ label: '+ Nuevo repo…', value: NEW_SYMBOL, detail: '', kind: 'new' });
   }
@@ -335,40 +336,48 @@ export function cmdInvocation(helperPath) {
   };
 }
 
-// Descubrimiento exclusivamente local. `io` se inyecta para poder observar
-// cada llamada: ninguna ruta remota debe llegar a exists/readdir/lstat.
+// Descubrimiento local. `io` se inyecta para observar cada llamada. Las raices
+// cuya letra no es de confianza llegan ya enumeradas en `io.entriesFor`, porque
+// el proceso principal no debe tocar una unidad que pueda estar en la red.
 export function listLocalRepos(roots, warnings, io) {
-  const files = io ?? { readdir: readdirSync, stat: lstatSync };
-  const drives = io ? io.localDrives : localDriveLetters();
+  const readdir = io?.readdir ?? readdirSync;
+  const hasLink = io?.hasLink ?? pathHasLinkComponent;
   const items = [];
   let listed = 0;
   for (const root of roots) {
-    const { kind, reason } = classifyRoot(root, drives);
+    const { kind, reason } = classifyRoot(root);
     if (kind !== 'local') {
-      if (kind === 'invalid') warnings.push(`Raiz ignorada (${reason}): ${root}`);
+      if (kind === 'invalid') warnings.push(`Raíz ignorada (${reason}): ${root}`);
       continue;
     }
-    if (io ? io.hasLink(root) : pathHasLinkComponent(root)) {
-      warnings.push(`Raiz no enumerada por ser vinculo o union: ${root}`);
+    const madre = root.split(/[\\/]/).filter(Boolean).pop();
+    const addEntry = (name, path) => {
+      items.push({ label: `${madre}/${name}`, value: path, detail: path, kind: 'local' });
+    };
+    const precomputed = io?.entriesFor?.(root);
+    if (precomputed) {
+      if (!precomputed.ok) {
+        const why = precomputed.error === 'tiempo agotado' ? 'a tiempo' : `(${precomputed.error})`;
+        warnings.push(`No se pudo enumerar ${root} ${why}; se omite.`);
+        continue;
+      }
+      listed += 1;
+      for (const entry of precomputed.entries) addEntry(entry.name, entry.path);
+      continue;
+    }
+    if (hasLink(root)) {
+      warnings.push(`Raíz no enumerada por ser vínculo o unión: ${root}`);
       continue;
     }
     let entries;
     try {
-      entries = files.readdir(root, { withFileTypes: true });
+      entries = readdir(root, { withFileTypes: true });
     } catch {
       continue;
     }
     listed += 1;
-    const madre = root.split(/[\\/]/).filter(Boolean).pop();
     for (const entry of entries) {
-      if (entry.isDirectory() && !entry.isSymbolicLink()) {
-        items.push({
-          label: `${madre}/${entry.name}`,
-          value: join(root, entry.name),
-          detail: join(root, entry.name),
-          kind: 'local',
-        });
-      }
+      if (entry.isDirectory() && !entry.isSymbolicLink()) addEntry(entry.name, join(root, entry.name));
     }
   }
   return { items, listed };
